@@ -1,0 +1,58 @@
+// Shared source-aware discovery contract for the existing Inquiry Engine.
+import {createHash} from 'node:crypto';
+const hash = value => createHash('sha256').update(value).digest('hex');
+const kinds = new Set(['speculative','technical','research','simulation']);
+const fields = ['sourceRef','anchor','mechanism','status','askedQuestion','unaskedQuestion','assumption','transfer','test','falsifier'];
+const nonempty = x => typeof x==='string' && !!x.trim() && x.length<=12000;
+const exact = (v,keys) => v && typeof v==='object' && !Array.isArray(v) &&
+  Object.keys(v).length===keys.length && keys.every(k=>Object.hasOwn(v,k));
+export function prepareSources(sources=[]){
+  if(!Array.isArray(sources)||sources.length>20)throw Error('Invalid discovery sources');
+  const seen=new Set();
+  return sources.map(s=>{
+    if(!exact(s,['ref','excerpt','kind'])||!nonempty(s.ref)||!nonempty(s.excerpt)||!kinds.has(s.kind)||seen.has(s.ref))
+      throw Error('Invalid or repeated discovery source');
+    seen.add(s.ref);
+    return {...s,excerptHash:hash(s.excerpt),evidenceStatus:s.kind==='simulation'?'SIMULATED_NOT_OBSERVED':'SOURCE_UNVERIFIED'};
+  });
+}
+// The canonical Factory Spaces adapter performs simulation. This function only
+// imports explicitly selected, non-verdict scalar values, preserving the receipt.
+export function oracleSource(receipt,paths){
+  if(receipt?.schemaVersion!=='oracle.factory-result.v1'||receipt.evidenceLevel!=='exploratory-simulation'||
+    typeof receipt.operation!=='string'||!receipt.result||!Array.isArray(paths)||paths.length<1||paths.length>20)
+    throw Error('Expected exploratory Oracle receipt and explicit paths');
+  const values=paths.map(path=>{
+    if(!Array.isArray(path)||!path.length||path.length>12)throw Error('Invalid Oracle path');
+    let v=receipt.result;
+    for(const k of path){
+      if(typeof k!=='string'||!k||/^(?:__proto__|constructor|prototype)$/i.test(k)||
+        /score|rank|verdict|validation|authority|recommendation/i.test(k)||!v||!Object.hasOwn(v,k))
+        throw Error('Invalid or evaluative Oracle path');
+      v=v[k];
+    }
+    if(!(typeof v==='string'&&nonempty(v))&&!(typeof v==='number'&&Number.isFinite(v))&&typeof v!=='boolean')
+      throw Error('Oracle path must select a scalar');
+    return {path,value:v};
+  });
+  const ref='oracle:'+hash(JSON.stringify(receipt));
+  return {ref,kind:'simulation',excerpt:JSON.stringify(values)};
+}
+export const sourceDiscoveryInstruction='Extract perspectives even if source conclusions are wrong. Identify mechanisms, questions asked and questions not asked, limiting assumptions and cross-domain transfers. Return {candidates:[{sourceRef,anchor,mechanism,status,askedQuestion,unaskedQuestion,assumption,transfer,test,falsifier}]} (0 to 6). All fields strings; anchor exact substring of source excerpt; status is claimed, inferred, reported or simulated. Speculative sources cannot be reported; simulation sources must be simulated. Tests must distinguish an alternative. No scoring or verified findings.';
+export function parseSourceDiscovery(output,sources){
+  if(!exact(output,['candidates'])||!Array.isArray(output.candidates)||output.candidates.length>6)
+    throw Error('Invalid source discovery output');
+  const seen=new Set();
+  return output.candidates.map(c=>{
+    if(!exact(c,fields)||!fields.every(k=>nonempty(c[k])))throw Error('Invalid perspective candidate');
+    const s=sources.find(x=>x.ref===c.sourceRef);
+    if(!s||!s.excerpt.includes(c.anchor))throw Error('Unanchored perspective');
+    if(!['claimed','inferred','reported','simulated'].includes(c.status)||
+      (s.kind==='speculative'&&c.status==='reported')||
+      (s.kind==='simulation')!==(c.status==='simulated'))throw Error('Invalid source status');
+    const key=c.unaskedQuestion.trim().toLowerCase();
+    if(seen.has(key))throw Error('Repeated perspective');
+    seen.add(key);
+    return {...c,evidenceStatus:s.evidenceStatus,excerptHash:s.excerptHash};
+  });
+}
