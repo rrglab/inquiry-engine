@@ -26,9 +26,11 @@ export function makeModel({baseUrl,apiKey,model,timeoutMs=90000,maxTokens=8192})
     try{return JSON.parse(raw.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,''));}catch{throw Error('Model returned invalid JSON at '+stage);}
   };
 }
-export async function runInquiry({question,observations=[],numericalScenarios=[],sources=[],oracleReceipts=[],priorRun=null,execute,modelId,mode='live',cycles=1,maxCalls=40}) {
+export async function runInquiry({question,observations=[],numericalScenarios=[],sources=[],oracleReceipts=[],oracleExplore=null,maxOracleCalls=6,priorRun=null,execute,modelId,mode='live',cycles=1,maxCalls=40}) {
   question=str(question,'question'); if(typeof execute!=='function'||!modelId||!['live','fixture'].includes(mode))throw Error('Explicit executor, model identity and mode required');
   if(!Number.isInteger(cycles)||cycles<1||cycles>3||!Number.isInteger(maxCalls)||maxCalls<1||maxCalls>100)throw Error('Invalid budget');
+  if(oracleExplore!==null&&(typeof oracleExplore!=='function'||!Number.isInteger(maxOracleCalls)||maxOracleCalls<1||maxOracleCalls>18))throw Error('Invalid Oracle exploration configuration');
+  const oracleRuns=[];
   const runId=randomUUID(),startedAt=new Date().toISOString(),calls=[],rounds=[];
   const supplied=list(observations,'observations',0,50).map(o=>{exact(o,['statement','source','observedAt']); const observedAt=str(o.observedAt,'observedAt');if(!Number.isFinite(Date.parse(observedAt)))throw Error('Invalid observedAt');return {statement:str(o.statement,'statement'),source:str(o.source,'source'),observedAt,status:'USER_SUPPLIED_UNVERIFIED'}});
   if(priorRun!==null){const {receiptDigest,...payload}=priorRun;if(receiptDigest!==digest(payload)||priorRun.question!==question||priorRun.schemaVersion!=='inquiry-run.v1')throw Error('Invalid prior run');}
@@ -36,7 +38,7 @@ export async function runInquiry({question,observations=[],numericalScenarios=[]
   const importedOracle=list(oracleReceipts,'oracleReceipts',0,10).map(entry=>{
     exact(entry,['receipt','paths']);return oracleSource(entry.receipt,entry.paths);
   });
-  const sourceSet=prepareSources([...list(sources,'sources',0,20),...importedOracle]);
+  let sourceSet=prepareSources([...list(sources,'sources',0,20),...importedOracle]);
   let neutralContext=supplied.map(({statement,source,observedAt,status})=>({statement,source,observedAt,status}));
   neutralContext.push(...numericReceipts.map(({receipt})=>({kind:'NUMERICAL_SIMULATION',source:receipt.receiptHash,assumptions:receipt.assumptions,branches:receipt.branches.map(b=>({branchId:b.branchId,assumptions:b.assumptions,finalState:b.finalState})),status:'SIMULATED_NOT_OBSERVED'})));
   neutralContext.push(...sourceSet.map(s=>({kind:'DISCOVERY_SOURCE',source:s.ref,statement:s.excerpt,status:s.evidenceStatus,sourceKind:s.kind})));
@@ -48,6 +50,30 @@ export async function runInquiry({question,observations=[],numericalScenarios=[]
     const discoveries=sourceSet.length?await call('discover',{...common,sources:sourceSet,instruction:sourceDiscoveryInstruction},o=>parseSourceDiscovery(o,sourceSet)):null;
     const perspectives=discoveries===null?await call('discover',{...common,instruction:'Identify 3 to 6 materially different perspectives or mechanisms, including overlooked ones. Return {perspectives:[string]}. No scoring.'},o=>{exact(o,['perspectives']);const p=strings(o.perspectives,'perspectives',3,6);if(new Set(p.map(x=>x.toLowerCase())).size!==p.length)throw Error('Duplicate perspectives');return p}):discoveries.map(c=>c.unaskedQuestion);
     if(discoveries!==null&&!discoveries.length){rounds.push({cycle,perspectives,discoveries,ideas:[],simulations:[],challenges:[],testPlans:[]});break;}
+    const oracleFeedback=[];
+    if(oracleExplore&&discoveries!==null&&cycle<cycles){
+      for(const discovery of discoveries){
+        if(oracleRuns.length>=maxOracleCalls||sourceSet.length>=20)break;
+        const request={schemaVersion:'oracle.factory-request.v1',operation:'question',question:discovery.unaskedQuestion};
+        const entry={cycle,sourceRef:discovery.sourceRef,request,status:'FAILED'};
+        oracleRuns.push(entry);
+        try{
+          const response=await oracleExplore(structuredClone(request));
+          exact(response,['receipt','paths']);
+          if(response.receipt?.schemaVersion!=='oracle.factory-result.v1'||response.receipt.operation!=='question'||response.receipt.evidenceLevel!=='exploratory-simulation')throw Error('Unexpected Oracle receipt');
+          if(response.receipt?.result?.status==='needs-model'){
+            entry.status='NEEDS_MODEL';entry.receipt=response.receipt;continue;
+          }
+          const source=oracleSource(response.receipt,response.paths);
+          entry.receipt=response.receipt;entry.paths=response.paths;
+          if(sourceSet.some(s=>s.ref===source.ref)){entry.status='DUPLICATE';continue;}
+          const prepared=prepareSources([source])[0];
+          sourceSet=[...sourceSet,prepared];
+          oracleFeedback.push({kind:'DISCOVERY_SOURCE',source:prepared.ref,statement:prepared.excerpt,status:prepared.evidenceStatus,sourceKind:prepared.kind});
+          entry.status='SIMULATED_NOT_OBSERVED';entry.resultSource=prepared.ref;
+        }catch(e){entry.error=String(e?.message??e).slice(0,500);}
+      }
+    }
     const ideas=[];
     for(let i=0;i<ROLES.length;i++){
       const role=ROLES[i]; const texts=await call('generate',{...common,role,perspectives,...(discoveries===null?{}:{discoveries}),instruction:spec[role]+'. Return {ideas:[string]} with 3 to 6 speculative alternatives. Do not evaluate or reject.'},o=>{exact(o,['ideas']);return strings(o.ideas,'ideas',3,6)});
@@ -62,9 +88,9 @@ export async function runInquiry({question,observations=[],numericalScenarios=[]
     const testPlans=await call('experiment',{...common,challenges,instruction:'Return {tests:[{challengeId:string,question:string,measurement:string,control:string,expectedDifference:string,falsifier:string}]} with 2 to 6 prospective tests. No claim of execution.'},o=>{exact(o,['tests']);return list(o.tests,'tests',2,6).map((t,i)=>{exact(t,['challengeId','question','measurement','control','expectedDifference','falsifier']);if(!challenges.some(c=>c.id===t.challengeId))throw Error('Unknown challenge');return {id:id('test',[runId,cycle,i]),...Object.fromEntries(Object.entries(t).map(([k,v])=>[k,str(v,k)])),status:'PROPOSED_NOT_EXECUTED'}})});
     rounds.push({cycle,perspectives,...(discoveries===null?{}:{discoveries}),ideas,simulations,challenges,testPlans});
     // Only neutral open questions return to creativity; never ratings or rejection.
-    neutralContext=[...neutralContext,...simulations.map(s=>({statement:s.consequence,source:s.id,kind:'HYPOTHETICAL_CONSEQUENCE',assumptions:s.assumptions})),...testPlans.map(t=>({statement:t.question,source:t.id,kind:'OPEN_QUESTION'}))];
+    neutralContext=[...neutralContext,...oracleFeedback,...simulations.map(s=>({statement:s.consequence,source:s.id,kind:'HYPOTHETICAL_CONSEQUENCE',assumptions:s.assumptions})),...testPlans.map(t=>({statement:t.question,source:t.id,kind:'OPEN_QUESTION'}))];
   }
-  const payload={schemaVersion:'inquiry-run.v1',runId,question,mode,modelId,startedAt,completedAt:new Date().toISOString(),priorRunDigest:priorRun?.receiptDigest??null,observations:supplied,numericReceipts,...(sourceSet.length?{sources:sourceSet,oracleReceipts}:{}),rounds,calls,validation:'NOT_PERFORMED',authority:'NONE'};
+  const payload={schemaVersion:'inquiry-run.v1',runId,question,mode,modelId,startedAt,completedAt:new Date().toISOString(),priorRunDigest:priorRun?.receiptDigest??null,observations:supplied,numericReceipts,...(sourceSet.length?{sources:sourceSet,oracleReceipts}:{}),rounds,calls,...(oracleExplore?{oracleRuns,maxOracleCalls}:{}),validation:'NOT_PERFORMED',authority:'NONE'};
   return {...payload,receiptDigest:digest(payload)};
 }
 export function toSynapseHandoff(run){
