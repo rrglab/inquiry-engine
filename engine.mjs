@@ -1,5 +1,6 @@
 import {createHash, randomUUID} from 'node:crypto';
 import {runParallelFutures} from './parallel-futures.mjs';
+import {prepareSources,oracleSource,sourceDiscoveryInstruction,parseSourceDiscovery} from './perspectives.mjs';
 export const ROLES = ['AMPLIFIER','CROSS_POLLINATOR','MUTATOR','WILD_CARD'];
 const actions = ['EXPAND','CONNECT','MUTATE','BRANCH'];
 const canon = v => v === null || typeof v !== 'object' ? JSON.stringify(v) : Array.isArray(v) ? '['+v.map(canon).join(',')+']' : '{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canon(v[k])).join(',')+'}';
@@ -25,24 +26,31 @@ export function makeModel({baseUrl,apiKey,model,timeoutMs=90000,maxTokens=8192})
     try{return JSON.parse(raw.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,''));}catch{throw Error('Model returned invalid JSON at '+stage);}
   };
 }
-export async function runInquiry({question,observations=[],numericalScenarios=[],priorRun=null,execute,modelId,mode='live',cycles=1,maxCalls=40}) {
+export async function runInquiry({question,observations=[],numericalScenarios=[],sources=[],oracleReceipts=[],priorRun=null,execute,modelId,mode='live',cycles=1,maxCalls=40}) {
   question=str(question,'question'); if(typeof execute!=='function'||!modelId||!['live','fixture'].includes(mode))throw Error('Explicit executor, model identity and mode required');
   if(!Number.isInteger(cycles)||cycles<1||cycles>3||!Number.isInteger(maxCalls)||maxCalls<1||maxCalls>100)throw Error('Invalid budget');
   const runId=randomUUID(),startedAt=new Date().toISOString(),calls=[],rounds=[];
   const supplied=list(observations,'observations',0,50).map(o=>{exact(o,['statement','source','observedAt']); const observedAt=str(o.observedAt,'observedAt');if(!Number.isFinite(Date.parse(observedAt)))throw Error('Invalid observedAt');return {statement:str(o.statement,'statement'),source:str(o.source,'source'),observedAt,status:'USER_SUPPLIED_UNVERIFIED'}});
   if(priorRun!==null){const {receiptDigest,...payload}=priorRun;if(receiptDigest!==digest(payload)||priorRun.question!==question||priorRun.schemaVersion!=='inquiry-run.v1')throw Error('Invalid prior run');}
   const numericReceipts=list(numericalScenarios,'numericalScenarios',0,10).map(s=>({status:'SIMULATED_NOT_OBSERVED',scenario:s,receipt:runParallelFutures(s)}));
+  const importedOracle=list(oracleReceipts,'oracleReceipts',0,10).map(entry=>{
+    exact(entry,['receipt','paths']);return oracleSource(entry.receipt,entry.paths);
+  });
+  const sourceSet=prepareSources([...list(sources,'sources',0,20),...importedOracle]);
   let neutralContext=supplied.map(({statement,source,observedAt,status})=>({statement,source,observedAt,status}));
   neutralContext.push(...numericReceipts.map(({receipt})=>({kind:'NUMERICAL_SIMULATION',source:receipt.receiptHash,assumptions:receipt.assumptions,branches:receipt.branches.map(b=>({branchId:b.branchId,assumptions:b.assumptions,finalState:b.finalState})),status:'SIMULATED_NOT_OBSERVED'})));
+  neutralContext.push(...sourceSet.map(s=>({kind:'DISCOVERY_SOURCE',source:s.ref,statement:s.excerpt,status:s.evidenceStatus,sourceKind:s.kind})));
   if(priorRun&&priorRun.mode!==mode)throw Error("Prior run mode mismatch");
   if(priorRun)neutralContext.push(...priorRun.rounds.flatMap(r=>r.testPlans.map(p=>({statement:p.question,source:'prior-inquiry-question:'+p.id,observedAt:priorRun.completedAt,kind:'OPEN_QUESTION'}))));
   const call=async(stage,input,parse)=>{if(calls.length>=maxCalls)throw Error('Call budget exhausted');const requestDigest=digest({stage,input});const output=await execute(stage,input);const parsed=parse(output);calls.push({stage,requestDigest,responseDigest:digest(output),modelId});return parsed};
   for(let cycle=1;cycle<=cycles;cycle++){
     const common={question,context:neutralContext,cycle};
-    const perspectives=await call('discover',{...common,instruction:'Identify 3 to 6 materially different perspectives or mechanisms, including overlooked ones. Return {perspectives:[string]}. No scoring.'},o=>{exact(o,['perspectives']);const p=strings(o.perspectives,'perspectives',3,6);if(new Set(p.map(x=>x.toLowerCase())).size!==p.length)throw Error('Duplicate perspectives');return p});
+    const discoveries=sourceSet.length?await call('discover',{...common,sources:sourceSet,instruction:sourceDiscoveryInstruction},o=>parseSourceDiscovery(o,sourceSet)):null;
+    const perspectives=discoveries===null?await call('discover',{...common,instruction:'Identify 3 to 6 materially different perspectives or mechanisms, including overlooked ones. Return {perspectives:[string]}. No scoring.'},o=>{exact(o,['perspectives']);const p=strings(o.perspectives,'perspectives',3,6);if(new Set(p.map(x=>x.toLowerCase())).size!==p.length)throw Error('Duplicate perspectives');return p}):discoveries.map(c=>c.unaskedQuestion);
+    if(discoveries!==null&&!discoveries.length){rounds.push({cycle,perspectives,discoveries,ideas:[],simulations:[],challenges:[],testPlans:[]});break;}
     const ideas=[];
     for(let i=0;i<ROLES.length;i++){
-      const role=ROLES[i]; const texts=await call('generate',{...common,role,perspectives,instruction:spec[role]+'. Return {ideas:[string]} with 3 to 6 speculative alternatives. Do not evaluate or reject.'},o=>{exact(o,['ideas']);return strings(o.ideas,'ideas',3,6)});
+      const role=ROLES[i]; const texts=await call('generate',{...common,role,perspectives,...(discoveries===null?{}:{discoveries}),instruction:spec[role]+'. Return {ideas:[string]} with 3 to 6 speculative alternatives. Do not evaluate or reject.'},o=>{exact(o,['ideas']);return strings(o.ideas,'ideas',3,6)});
       for(const [j,text] of texts.entries())ideas.push({id:id('idea',[runId,cycle,role,j]),role,action:actions[i],text,status:'SPECULATIVE'});
     }
     const simulations=[];
@@ -52,11 +60,11 @@ export async function runInquiry({question,observations=[],numericalScenarios=[]
     }
     const challenges=await call('falsify',{...common,ideas,simulations,instruction:'Independently challenge mechanisms and assumptions. Return {challenges:[{targetId:string,alternative:string,discriminator:string}]} with 3 to 8 distinct challenges.'},o=>{exact(o,['challenges']);return list(o.challenges,'challenges',3,8).map((c,i)=>{exact(c,['targetId','alternative','discriminator']);if(![...ideas,...simulations].some(x=>x.id===c.targetId))throw Error('Unknown challenge target');return {id:id('challenge',[runId,cycle,i]),targetId:c.targetId,alternative:str(c.alternative,'alternative'),discriminator:str(c.discriminator,'discriminator')}})});
     const testPlans=await call('experiment',{...common,challenges,instruction:'Return {tests:[{challengeId:string,question:string,measurement:string,control:string,expectedDifference:string,falsifier:string}]} with 2 to 6 prospective tests. No claim of execution.'},o=>{exact(o,['tests']);return list(o.tests,'tests',2,6).map((t,i)=>{exact(t,['challengeId','question','measurement','control','expectedDifference','falsifier']);if(!challenges.some(c=>c.id===t.challengeId))throw Error('Unknown challenge');return {id:id('test',[runId,cycle,i]),...Object.fromEntries(Object.entries(t).map(([k,v])=>[k,str(v,k)])),status:'PROPOSED_NOT_EXECUTED'}})});
-    rounds.push({cycle,perspectives,ideas,simulations,challenges,testPlans});
+    rounds.push({cycle,perspectives,...(discoveries===null?{}:{discoveries}),ideas,simulations,challenges,testPlans});
     // Only neutral open questions return to creativity; never ratings or rejection.
     neutralContext=[...neutralContext,...simulations.map(s=>({statement:s.consequence,source:s.id,kind:'HYPOTHETICAL_CONSEQUENCE',assumptions:s.assumptions})),...testPlans.map(t=>({statement:t.question,source:t.id,kind:'OPEN_QUESTION'}))];
   }
-  const payload={schemaVersion:'inquiry-run.v1',runId,question,mode,modelId,startedAt,completedAt:new Date().toISOString(),priorRunDigest:priorRun?.receiptDigest??null,observations:supplied,numericReceipts,rounds,calls,validation:'NOT_PERFORMED',authority:'NONE'};
+  const payload={schemaVersion:'inquiry-run.v1',runId,question,mode,modelId,startedAt,completedAt:new Date().toISOString(),priorRunDigest:priorRun?.receiptDigest??null,observations:supplied,numericReceipts,...(sourceSet.length?{sources:sourceSet,oracleReceipts}:{}),rounds,calls,validation:'NOT_PERFORMED',authority:'NONE'};
   return {...payload,receiptDigest:digest(payload)};
 }
 export function toSynapseHandoff(run){
