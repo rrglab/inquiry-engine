@@ -1,6 +1,6 @@
 import {createHash, randomUUID} from 'node:crypto';
 import {runParallelFutures} from './parallel-futures.mjs';
-import {prepareSources,oracleSource,sourceDiscoveryInstruction,parseSourceDiscovery,parseOracleMapping} from './perspectives.mjs';
+import {prepareSources,oracleSource,sourceDiscoveryInstruction,parseSourceDiscovery,parseOracleMapping,recoverSourceDiscovery} from './perspectives.mjs';
 export const ROLES = ['AMPLIFIER','CROSS_POLLINATOR','MUTATOR','WILD_CARD'];
 const actions = ['EXPAND','CONNECT','MUTATE','BRANCH'];
 const canon = v => v === null || typeof v !== 'object' ? JSON.stringify(v) : Array.isArray(v) ? '['+v.map(canon).join(',')+']' : '{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canon(v[k])).join(',')+'}';
@@ -44,7 +44,7 @@ export async function runInquiry({question,observations=[],numericalScenarios=[]
   neutralContext.push(...sourceSet.map(s=>({kind:'DISCOVERY_SOURCE',source:s.ref,statement:s.excerpt,status:s.evidenceStatus,sourceKind:s.kind})));
   if(priorRun&&priorRun.mode!==mode)throw Error("Prior run mode mismatch");
   if(priorRun)neutralContext.push(...priorRun.rounds.flatMap(r=>r.testPlans.map(p=>({statement:p.question,source:'prior-inquiry-question:'+p.id,observedAt:priorRun.completedAt,kind:'OPEN_QUESTION'}))));
-  const call=async(stage,input,parse,{repair=false}={})=>{
+  const call=async(stage,input,parse,{repair=false,recover=null}={})=>{
     for(let attempt=0;;attempt++){
       if(calls.length>=maxCalls)throw Error('Call budget exhausted');
       const entry={stage,requestDigest:digest({stage,input}),modelId};
@@ -56,6 +56,7 @@ export async function runInquiry({question,observations=[],numericalScenarios=[]
       catch(e){
         entry.status='INVALID';entry.error=String(e?.message??e).slice(0,500);
         entry.invalidOutput=output;
+        if(attempt!==0&&recover){const recovered=recover(output);entry.status='PARTIAL';entry.rejected=recovered.rejected;return recovered.accepted;}
         if(!repair||attempt!==0)throw e;
         input={...input,repair:{error:entry.error,previous:output},instruction:input.instruction+' Correct the rejected JSON using the exact requested schema. Do not add fields.'};
       }
@@ -63,7 +64,7 @@ export async function runInquiry({question,observations=[],numericalScenarios=[]
   };
   for(let cycle=1;cycle<=cycles;cycle++){
     const common={question,context:neutralContext,cycle};
-    const discoveries=sourceSet.length?await call('discover',{...common,sources:sourceSet,instruction:sourceDiscoveryInstruction},o=>parseSourceDiscovery(o,sourceSet),{repair:true}):null;
+    const discoveries=sourceSet.length?await call('discover',{...common,sources:sourceSet,instruction:sourceDiscoveryInstruction},o=>parseSourceDiscovery(o,sourceSet),{repair:true,recover:o=>recoverSourceDiscovery(o,sourceSet)}):null;
     const perspectives=discoveries===null?await call('discover',{...common,instruction:'Identify 3 to 6 materially different perspectives or mechanisms, including overlooked ones. Return {perspectives:[string]}. No scoring.'},o=>{exact(o,['perspectives']);const p=strings(o.perspectives,'perspectives',3,6);if(new Set(p.map(x=>x.toLowerCase())).size!==p.length)throw Error('Duplicate perspectives');return p}):discoveries.map(c=>c.unaskedQuestion);
     if(discoveries!==null&&!discoveries.length){rounds.push({cycle,perspectives,discoveries,ideas:[],simulations:[],challenges:[],testPlans:[]});break;}
     const oracleFeedback=[];

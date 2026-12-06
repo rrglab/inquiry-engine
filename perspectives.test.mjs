@@ -68,3 +68,12 @@ test('mapping forbids arbitrary code and nonnumeric overrides',async()=>{
  assert.deepEqual(parseOracleMapping(ok).assumptions,{saving:10});
  for(const assumptions of [{saving:'10'},{saving:Infinity},JSON.parse('{"__proto__":1}'),{script:'run'}])assert.throws(()=>parseOracleMapping({...ok,assumptions}));
 });
+test('partial recovery preserves good candidates and never relabels invalid evidence',async()=>{
+ const {recoverSourceDiscovery}=await import('./perspectives.mjs');
+ const s=prepareSources([source]);
+ const bad={...candidate,status:'simulated',unaskedQuestion:'Another question?'};
+ const recovered=recoverSourceDiscovery({candidates:[candidate,bad]},s);
+ assert.equal(recovered.accepted.length,1);assert.equal(recovered.rejected.length,1);
+ assert.match(recovered.rejected[0].error,/Invalid source status/);
+ assert.throws(()=>recoverSourceDiscovery({candidates:[bad]},s),/No valid/);
+});

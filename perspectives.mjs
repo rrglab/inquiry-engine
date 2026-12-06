@@ -53,7 +53,7 @@ export function parseSourceDiscovery(output,sources){
     if(!s||!s.excerpt.includes(c.anchor))throw Error('Unanchored perspective');
     if(!['claimed','inferred','reported','simulated'].includes(c.status)||
       (s.kind==='speculative'&&c.status==='reported')||
-      (s.kind==='simulation')!==(c.status==='simulated'))throw Error('Invalid source status');
+      (s.kind==='simulation')!==(c.status==='simulated'))throw Error('Invalid source status for '+s.kind+' source: '+c.status+'; allowed '+(s.kind==='simulation'?'simulated':s.kind==='speculative'?'claimed or inferred':'claimed, inferred or reported'));
     const key=c.unaskedQuestion.trim().toLowerCase();
     if(seen.has(key))throw Error('Repeated perspective');
     seen.add(key);
@@ -74,4 +74,22 @@ export function parseOracleMapping(value){
       typeof v!=='number'||!Number.isFinite(v))throw Error('Invalid Oracle assumption');
   }
   return {question:value.question,assumptions:value.assumptions,limitations:value.limitations};
+}
+
+// Preserve independent valid candidates after the single repair attempt. Never
+// repair evidence labels or anchors by inference; reject those candidates.
+export function recoverSourceDiscovery(output,sources){
+  if(!exact(output,['candidates'])||!Array.isArray(output.candidates)||output.candidates.length>6)
+    throw Error('Invalid source discovery output');
+  const accepted=[],rejected=[],seen=new Set();
+  for(const [index,item] of output.candidates.entries()){
+    try{
+      const [c]=parseSourceDiscovery({candidates:[item]},sources);
+      const key=c.unaskedQuestion.trim().toLowerCase();
+      if(seen.has(key))throw Error('Repeated perspective');
+      seen.add(key);accepted.push(c);
+    }catch(e){rejected.push({index,error:String(e.message).slice(0,500)});}
+  }
+  if(!accepted.length)throw Error('No valid perspective candidate');
+  return {accepted,rejected};
 }
