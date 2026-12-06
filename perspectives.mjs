@@ -38,7 +38,23 @@ export function oracleSource(receipt,paths){
   const ref='oracle:'+hash(JSON.stringify(receipt));
   return {ref,kind:'simulation',excerpt:JSON.stringify(values)};
 }
-export const sourceDiscoveryInstruction='Extract perspectives even if source conclusions are wrong. Identify mechanisms, questions asked and questions not asked, limiting assumptions and cross-domain transfers. Return {candidates:[{sourceRef,anchor,mechanism,status,askedQuestion,unaskedQuestion,assumption,transfer,test,falsifier}]} (0 to 6). All fields strings; anchor exact substring of source excerpt; status is claimed, inferred, reported or simulated. Speculative sources cannot be reported; simulation sources must be simulated. Use exactly the ten field names shown, especially unaskedQuestion. For simulations anchor a numeric result and distinguish policy from world. Tests must distinguish an alternative. No scoring or verified findings.';
+// Numbered exact excerpts remove the need for a model to reproduce punctuation.
+export function sourceAnchorOptions(source){
+  const text=source.excerpt;
+  let parts=[];
+  if(source.kind==='simulation'){
+    try{
+      const rows=JSON.parse(text);
+      if(Array.isArray(rows))parts=rows.filter(r=>typeof r?.value==='number').map(r=>JSON.stringify(r)).filter(v=>text.includes(v));
+    }catch{}
+  }else{
+    parts=text.match(/[^.!?\n]+(?:[.!?]+|$)/g)?.map(x=>x.trim()).filter(Boolean)??[];
+  }
+  if(!parts.length)parts=[text];
+  return [...new Set(parts)].slice(0,30).map((text,i)=>({id:'anchor:'+String(i+1),text}));
+}
+export function discoverySources(sources){return sources.map(s=>({...s,anchorOptions:sourceAnchorOptions(s)}));}
+export const sourceDiscoveryInstruction='Extract perspectives even if source conclusions are wrong. Identify mechanisms, questions asked and questions not asked, limiting assumptions and cross-domain transfers. Return {candidates:[{sourceRef,anchor,mechanism,status,askedQuestion,unaskedQuestion,assumption,transfer,test,falsifier}]} (0 to 6). All fields strings; anchor MUST be the id of one of the provided anchorOptions (e.g. anchor:1), or an exact substring of the excerpt; status is claimed, inferred, reported or simulated. Speculative sources cannot be reported; simulation sources must be simulated. Use exactly the ten field names shown, especially unaskedQuestion. For simulations anchor a numeric result and distinguish policy from world. Actual simulator notes and numeric rows constrain claims; proposed mapping limitations do not establish implemented features. Mechanisms absent from simulator results are untested hypotheses, never simulated outcomes. Tests must distinguish an alternative. No scoring or verified findings.';
 export function parseSourceDiscovery(output,sources){
   if(!exact(output,['candidates'])||!Array.isArray(output.candidates)||output.candidates.length>6)
     throw Error('Invalid source discovery output');
@@ -50,14 +66,18 @@ export function parseSourceDiscovery(output,sources){
       throw Error('Invalid perspective candidate; missing: '+missing.join(',')+'; unexpected: '+extra.join(','));
     }
     const s=sources.find(x=>x.ref===c.sourceRef);
-    if(!s||!s.excerpt.includes(c.anchor))throw Error('Unanchored perspective');
+    if(!s)throw Error('Unknown sourceRef');
+    const selected=sourceAnchorOptions(s).find(a=>a.id===c.anchor);
+    const anchor=selected?.text??c.anchor;
+    if(!s.excerpt.includes(anchor))throw Error('Unanchored perspective; choose one of anchorOptions ids for the selected source');
+
     if(!['claimed','inferred','reported','simulated'].includes(c.status)||
       (s.kind==='speculative'&&c.status==='reported')||
       (s.kind==='simulation')!==(c.status==='simulated'))throw Error('Invalid source status for '+s.kind+' source: '+c.status+'; allowed '+(s.kind==='simulation'?'simulated':s.kind==='speculative'?'claimed or inferred':'claimed, inferred or reported'));
     const key=c.unaskedQuestion.trim().toLowerCase();
     if(seen.has(key))throw Error('Repeated perspective');
     seen.add(key);
-    return {...c,evidenceStatus:s.evidenceStatus,excerptHash:s.excerptHash};
+    return {...c,anchor,evidenceStatus:s.evidenceStatus,excerptHash:s.excerptHash};
   });
 }
 

@@ -14,6 +14,10 @@ export function selectOraclePaths(receipt){
  if(typeof problem?.title==='string')paths.push(['journey','input','problem','title']);
  if(Number.isFinite(problem?.horizon))paths.push(['journey','input','problem','horizon']);
  if(typeof results?.limitation==='string')paths.push([...prefix,'limitation']);
+ const notes=receipt.result.plan?.notes;
+ if(Array.isArray(notes))for(const [j,note] of notes.slice(0,4).entries()){
+  if(typeof note==='string'&&note.trim())paths.push(['plan','notes',String(j)]);
+ }
  for(const branch of [['baseline'],['adaptive','best','outcomes'],['adaptive','bestOpportunity','outcomes']]){
   let rows=results;for(const k of branch)rows=rows?.[k];
   if(!Array.isArray(rows))continue;

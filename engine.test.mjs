@@ -15,3 +15,24 @@ test('model transport requires explicit endpoint and rejects insecure remote',()
 
 test('numerical simulator is reproducible and feeds assumptions, not scores, to discovery',async()=>{const {readFile}=await import('node:fs/promises');const cfg=JSON.parse(await readFile(new URL('./examples/numerical.json',import.meta.url),'utf8'));let context;const run=()=>runInquiry({...opts,...cfg,execute:async(s,x)=>{if(s==='discover')context=x.context;return fixture(s,x)}});const a=await run(),b=await run();assert.equal(a.numericReceipts[0].receipt.receiptHash,b.numericReceipts[0].receipt.receiptHash);assert.equal(a.numericReceipts[0].status,'SIMULATED_NOT_OBSERVED');assert.equal(context[0].kind,'NUMERICAL_SIMULATION');assert.ok(!JSON.stringify(context[0]).includes('score'));});
 test('calibration distinguishes registered predictions from supplied observations',async()=>{const {freezePredictions,calibrate}=await import('./calibration.mjs');const r=await runInquiry({...opts,mode:'live'});const testId=r.rounds[0].testPlans[0].id;const at=new Date(Date.parse(r.completedAt)+1000).toISOString();const next=new Date(Date.parse(at)+1000).toISOString();const p=freezePredictions(r,[{testId,metric:'loss',unit:'books',predicted:12,tolerance:2}],at);const o={testId,metric:'loss',unit:'books',measured:15,source:'synthetic fixture',observedAt:next};const c=calibrate(p,[o]);assert.equal(c.comparisons[0].absoluteError,3);assert.equal(c.comparisons[0].withinTolerance,false);assert.equal(c.validation,'NOT_INDEPENDENTLY_VERIFIED');assert.throws(()=>calibrate(p,[{...o,observedAt:at}]),/postdate/);assert.throws(()=>calibrate(p,[{...o,unit:'kg'}]),/Unmatched/);assert.throws(()=>calibrate(p,[o,o]),/duplicate/);const f=await runInquiry(opts);assert.throws(()=>freezePredictions(f,[],at),/Fixture/);});
+test('falsification repairs a prior-cycle test reference within budget',async()=>{
+ let repairs=0;
+ const r=await runInquiry({...opts,cycles:2,maxCalls:21,execute:async(stage,x)=>{
+  if(stage==='falsify'&&x.cycle===2){
+   if(!x.repair)return {challenges:[{targetId:'test-prior-cycle',alternative:'other cause',discriminator:'contrast'},...fixtureChallenges(x)]};
+   repairs++;assert.match(x.repair.error,/allowedTargets/);assert.ok(x.allowedTargets.every(id=>!id.startsWith('test-')));
+  }
+  return fixture(stage,x);
+ }});
+ assert.equal(repairs,1);assert.equal(r.calls.length,21);assert.equal(r.calls.filter(c=>c.status==='INVALID').length,1);
+ function fixtureChallenges(x){return x.simulations.slice(0,2).map(s=>({targetId:s.id,alternative:'other cause',discriminator:'contrast'}));}
+});
+test('live stage schema repair is bounded and explicit',async()=>{
+ let count=0;
+ const r=await runInquiry({...opts,mode:'live',maxCalls:11,execute:async(stage,x)=>{
+  if(stage==='simulate'&&count++===0)return {scenarios:[{assumptions:['fixed'],change:'A'},{assumptions:['fixed'],change:'B'}]};
+  if(stage==='simulate'&&x.repair){assert.match(x.repair.error,/consequence,ideaIds/);}
+  return fixture(stage,x);
+ }});
+ assert.equal(r.calls.length,11);assert.equal(r.calls.filter(c=>c.status==='INVALID').length,1);
+});

@@ -84,3 +84,19 @@ test('quantified demand change cannot silently map to dry-inflow reduction',asyn
  assert.throws(()=>parseOracleMapping(mapped,original),/saving:10/);
  assert.equal(parseOracleMapping({...mapped,assumptions:{initial:1000,inflow:80,demand:100,steps:20,saving:10}},original).assumptions.saving,10);
 });
+test('anchor IDs resolve deterministically to verbatim source text',async()=>{
+ const {discoverySources}=await import('./perspectives.mjs');
+ const sources=prepareSources([{...source,excerpt:'First observation. Second observation.'}]);
+ const opts=discoverySources(sources)[0].anchorOptions;
+ assert.deepEqual(opts,[{id:'anchor:1',text:'First observation.'},{id:'anchor:2',text:'Second observation.'}]);
+ assert.equal(parseSourceDiscovery({candidates:[{...candidate,anchor:'anchor:2'}]},sources)[0].anchor,'Second observation.');
+ assert.throws(()=>parseSourceDiscovery({candidates:[{...candidate,anchor:'anchor:99'}]},sources),/Unanchored/);
+});
+test('simulation anchor choices expose actual numeric receipt rows',async()=>{
+ const {discoverySources}=await import('./perspectives.mjs');
+ const s=prepareSources([oracleSource(receipt,[['model','value']])]);
+ const opt=discoverySources(s)[0].anchorOptions[0];
+ assert.equal(JSON.parse(opt.text).value,2);
+ const result=parseSourceDiscovery({candidates:[{...candidate,sourceRef:s[0].ref,status:'simulated',anchor:opt.id}]},s)[0];
+ assert.equal(result.anchor,opt.text);
+});
