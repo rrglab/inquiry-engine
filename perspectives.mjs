@@ -38,21 +38,70 @@ export function oracleSource(receipt,paths){
   const ref='oracle:'+hash(JSON.stringify(receipt));
   return {ref,kind:'simulation',excerpt:JSON.stringify(values)};
 }
-export const sourceDiscoveryInstruction='Extract perspectives even if source conclusions are wrong. Identify mechanisms, questions asked and questions not asked, limiting assumptions and cross-domain transfers. Return {candidates:[{sourceRef,anchor,mechanism,status,askedQuestion,unaskedQuestion,assumption,transfer,test,falsifier}]} (0 to 6). All fields strings; anchor exact substring of source excerpt; status is claimed, inferred, reported or simulated. Speculative sources cannot be reported; simulation sources must be simulated. Tests must distinguish an alternative. No scoring or verified findings.';
+export const sourceDiscoveryInstruction='Extract perspectives even if source conclusions are wrong. Identify mechanisms, questions asked and questions not asked, limiting assumptions and cross-domain transfers. Return {candidates:[{sourceRef,anchor,mechanism,status,askedQuestion,unaskedQuestion,assumption,transfer,test,falsifier}]} (0 to 6). All fields strings; anchor exact substring of source excerpt; status is claimed, inferred, reported or simulated. Speculative sources cannot be reported; simulation sources must be simulated. Use exactly the ten field names shown, especially unaskedQuestion. For simulations anchor a numeric result and distinguish policy from world. Tests must distinguish an alternative. No scoring or verified findings.';
 export function parseSourceDiscovery(output,sources){
   if(!exact(output,['candidates'])||!Array.isArray(output.candidates)||output.candidates.length>6)
     throw Error('Invalid source discovery output');
   const seen=new Set();
   return output.candidates.map(c=>{
-    if(!exact(c,fields)||!fields.every(k=>nonempty(c[k])))throw Error('Invalid perspective candidate');
+    if(!exact(c,fields)||!fields.every(k=>nonempty(c[k]))){
+      const missing=fields.filter(k=>!c||!Object.hasOwn(c,k));
+      const extra=c&&typeof c==='object'?Object.keys(c).filter(k=>!fields.includes(k)):[];
+      throw Error('Invalid perspective candidate; missing: '+missing.join(',')+'; unexpected: '+extra.join(','));
+    }
     const s=sources.find(x=>x.ref===c.sourceRef);
     if(!s||!s.excerpt.includes(c.anchor))throw Error('Unanchored perspective');
     if(!['claimed','inferred','reported','simulated'].includes(c.status)||
       (s.kind==='speculative'&&c.status==='reported')||
-      (s.kind==='simulation')!==(c.status==='simulated'))throw Error('Invalid source status');
+      (s.kind==='simulation')!==(c.status==='simulated'))throw Error('Invalid source status for '+s.kind+' source: '+c.status+'; allowed '+(s.kind==='simulation'?'simulated':s.kind==='speculative'?'claimed or inferred':'claimed, inferred or reported'));
     const key=c.unaskedQuestion.trim().toLowerCase();
     if(seen.has(key))throw Error('Repeated perspective');
     seen.add(key);
     return {...c,evidenceStatus:s.evidenceStatus,excerptHash:s.excerptHash};
   });
+}
+
+// A model may propose a narrower executable representation, not silently replace
+// the original research question. Oracle retains ownership of model validation.
+export function parseOracleMapping(value,originalQuestion=""){
+  if(exact(value,['status','reason'])&&value.status==='unsupported'&&nonempty(value.reason))return null;
+  if(!exact(value,['status','question','assumptions','limitations'])||value.status!=='proposed'||
+    !nonempty(value.question)||value.question.length>1000||!nonempty(value.limitations)||
+    !value.assumptions||typeof value.assumptions!=='object'||Array.isArray(value.assumptions)||
+    Object.keys(value.assumptions).length>20)throw Error('Invalid Oracle mapping');
+  for(const [k,v] of Object.entries(value.assumptions)){
+    if(!/^[a-zA-Z][a-zA-Z0-9.]{0,63}$/.test(k)||['constructor','prototype'].includes(k)||
+      typeof v!=='number'||!Number.isFinite(v))throw Error('Invalid Oracle assumption');
+  }
+  // Narrow independent arithmetic check for explicitly quantified demand changes.
+  // This is not a general semantic-equivalence certificate.
+  const baseline=originalQuestion.match(/\bdemand\s+(?:is\s+)?(\d+(?:\.\d+)?)\s+liters? per step\b/i);
+  const alternative=originalQuestion.match(/\bdemand\s+(?:is\s+)?(?:reduced|lowered|decreased)\s+to\s+(\d+(?:\.\d+)?)\s+liters? per step\b/i);
+  if(baseline&&alternative&&/\breservoir\b/i.test(value.question)){
+    const b=Number(baseline[1]),a=Number(alternative[1]);
+    if(b>0&&a>=0&&a<=b){
+      const saving=100*(b-a)/b;
+      if(value.assumptions.demand!==b||Math.abs((value.assumptions.saving??-1)-saving)>1e-8)
+        throw Error('Explicit demand change requires demand:'+b+' and saving:'+saving+'; reduction is dry-world inflow, NOT demand.');
+    }
+  }
+  return {question:value.question,assumptions:value.assumptions,limitations:value.limitations};
+}
+
+// Preserve independent valid candidates after the single repair attempt. Never
+// repair evidence labels or anchors by inference; reject those candidates.
+export function recoverSourceDiscovery(output,sources){
+  if(!exact(output,['candidates'])||!Array.isArray(output.candidates)||output.candidates.length>6)
+    throw Error('Invalid source discovery output');
+  const accepted=[],rejected=[],seen=new Set();
+  for(const [index,item] of output.candidates.entries()){
+    try{
+      const [c]=parseSourceDiscovery({candidates:[item]},sources);
+      const key=c.unaskedQuestion.trim().toLowerCase();
+      if(seen.has(key))throw Error('Repeated perspective');
+      seen.add(key);accepted.push(c);
+    }catch(e){rejected.push({index,error:String(e.message).slice(0,500)});}
+  }
+  if(!accepted.length)throw Error('No valid perspective candidate');
+  return {accepted,rejected};
 }

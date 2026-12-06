@@ -50,3 +50,37 @@ test('existing inquiry loop consumes grounded discoveries and Oracle feedback',a
  assert.equal(toSynapseHandoff(r).evaluationBoundary,'RESEARCH_FACTORY');
  const {receiptDigest,...payload}=r;assert.equal(receiptDigest,digest(payload));
 });
+test('discovery retries invalid schema once and records it against budget',async()=>{
+ let n=0;
+ const r=await runInquiry({...base,sources:[source],maxCalls:2,execute:async(stage,x)=>{
+  assert.equal(stage,'discover');n++;
+  if(n===1){const {unaskedQuestion,...rest}=candidate;return {candidates:[{...rest,unansweredQuestion:unaskedQuestion}]};}
+  assert.match(x.repair.error,/unaskedQuestion/);return {candidates:[]};
+ }});
+ assert.equal(n,2);assert.equal(r.calls[0].status,'INVALID');assert.equal(r.calls.length,2);
+ assert.ok(r.calls[0].invalidOutput.candidates[0].unansweredQuestion);
+ await assert.rejects(runInquiry({...base,sources:[source],maxCalls:1,execute:async()=>({bad:true})}),/budget/);
+});
+test('mapping forbids arbitrary code and nonnumeric overrides',async()=>{
+ const {parseOracleMapping}=await import('./perspectives.mjs');
+ assert.equal(parseOracleMapping({status:'unsupported',reason:'No matching model'}),null);
+ const ok={status:'proposed',question:'Reservoir',assumptions:{saving:10},limitations:'Illustrative'};
+ assert.deepEqual(parseOracleMapping(ok).assumptions,{saving:10});
+ for(const assumptions of [{saving:'10'},{saving:Infinity},JSON.parse('{"__proto__":1}'),{script:'run'}])assert.throws(()=>parseOracleMapping({...ok,assumptions}));
+});
+test('partial recovery preserves good candidates and never relabels invalid evidence',async()=>{
+ const {recoverSourceDiscovery}=await import('./perspectives.mjs');
+ const s=prepareSources([source]);
+ const bad={...candidate,status:'simulated',unaskedQuestion:'Another question?'};
+ const recovered=recoverSourceDiscovery({candidates:[candidate,bad]},s);
+ assert.equal(recovered.accepted.length,1);assert.equal(recovered.rejected.length,1);
+ assert.match(recovered.rejected[0].error,/Invalid source status/);
+ assert.throws(()=>recoverSourceDiscovery({candidates:[bad]},s),/No valid/);
+});
+test('quantified demand change cannot silently map to dry-inflow reduction',async()=>{
+ const {parseOracleMapping}=await import('./perspectives.mjs');
+ const original='If initial reserve is 1000 liters, baseline inflow is 80 liters per step and demand is 100 liters per step, how much reserve remains after 20 steps if demand is reduced to 90 liters per step under an alternative policy?';
+ const mapped={status:'proposed',question:'Water reservoir demand conservation',assumptions:{initial:1000,inflow:80,demand:100,steps:20,reduction:10},limitations:'Illustrative'};
+ assert.throws(()=>parseOracleMapping(mapped,original),/saving:10/);
+ assert.equal(parseOracleMapping({...mapped,assumptions:{initial:1000,inflow:80,demand:100,steps:20,saving:10}},original).assumptions.saving,10);
+});

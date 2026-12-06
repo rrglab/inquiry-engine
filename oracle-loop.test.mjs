@@ -32,3 +32,26 @@ test('adapter configuration explicit, unsupported results not promoted',()=>{
  assert.throws(()=>makeOracleExplorer({adapter:'',env:{}}));
  assert.throws(()=>selectOraclePaths({result:{}}));
 });
+test('unsupported natural language gets one budgeted model mapping; original preserved',async()=>{
+ const original='Does reducing requested demand change reserve?';
+ const mapped={status:'proposed',question:q,assumptions:{initial:1000,inflow:80,demand:100,saving:10,steps:20},limitations:'Illustrative water balance only'};
+ const requests=[];
+ const r=await runInquiry({question:'Water supply',sources:[seed],mode:'fixture',modelId:'fixture',cycles:2,maxOracleCalls:2,maxCalls:25,
+ execute:async(stage,x)=>{
+  if(stage==='discover'&&x.cycle===1)return {candidates:[candidate(x.sources[0],original)]};
+  if(stage==='oracle-map')return mapped;
+  return execute(stage,x);
+ },oracleExplore:async req=>{requests.push(req);return requests.length===1?{receipt:{...receipt,result:{status:'needs-model'}},paths:[]}:{receipt,paths:selectOraclePaths(receipt)};}});
+ assert.equal(requests.length,2);assert.equal(requests[0].question,original);
+ assert.deepEqual(requests[1].assumptions,mapped.assumptions);
+ assert.equal(r.oracleRuns[0].status,'NEEDS_MODEL');
+ assert.equal(r.oracleRuns[1].originalQuestion,original);
+ assert.equal(r.oracleRuns[1].mappingLimitations,mapped.limitations);
+ assert.equal(r.oracleRuns[1].status,'SIMULATED_NOT_OBSERVED');
+ assert.equal(r.rounds[1].discoveries[0].status,'simulated');
+ assert.equal(r.calls.filter(c=>c.stage==='oracle-map').length,1);
+});
+test('mapping does not evade Oracle call ceiling',async()=>{
+ const r=await runInquiry({question:'Water supply',sources:[seed],execute,mode:'fixture',modelId:'fixture',cycles:2,maxOracleCalls:1,oracleExplore:async()=>({receipt:{...receipt,result:{status:'needs-model'}},paths:[]})});
+ assert.equal(r.oracleRuns.length,1);assert.equal(r.calls.filter(c=>c.stage==='oracle-map').length,0);
+});
