@@ -50,3 +50,21 @@ test('existing inquiry loop consumes grounded discoveries and Oracle feedback',a
  assert.equal(toSynapseHandoff(r).evaluationBoundary,'RESEARCH_FACTORY');
  const {receiptDigest,...payload}=r;assert.equal(receiptDigest,digest(payload));
 });
+test('discovery retries invalid schema once and records it against budget',async()=>{
+ let n=0;
+ const r=await runInquiry({...base,sources:[source],maxCalls:2,execute:async(stage,x)=>{
+  assert.equal(stage,'discover');n++;
+  if(n===1){const {unaskedQuestion,...rest}=candidate;return {candidates:[{...rest,unansweredQuestion:unaskedQuestion}]};}
+  assert.match(x.repair.error,/unaskedQuestion/);return {candidates:[]};
+ }});
+ assert.equal(n,2);assert.equal(r.calls[0].status,'INVALID');assert.equal(r.calls.length,2);
+ assert.ok(r.calls[0].invalidOutput.candidates[0].unansweredQuestion);
+ await assert.rejects(runInquiry({...base,sources:[source],maxCalls:1,execute:async()=>({bad:true})}),/budget/);
+});
+test('mapping forbids arbitrary code and nonnumeric overrides',async()=>{
+ const {parseOracleMapping}=await import('./perspectives.mjs');
+ assert.equal(parseOracleMapping({status:'unsupported',reason:'No matching model'}),null);
+ const ok={status:'proposed',question:'Reservoir',assumptions:{saving:10},limitations:'Illustrative'};
+ assert.deepEqual(parseOracleMapping(ok).assumptions,{saving:10});
+ for(const assumptions of [{saving:'10'},{saving:Infinity},JSON.parse('{"__proto__":1}'),{script:'run'}])assert.throws(()=>parseOracleMapping({...ok,assumptions}));
+});

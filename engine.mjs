@@ -1,6 +1,6 @@
 import {createHash, randomUUID} from 'node:crypto';
 import {runParallelFutures} from './parallel-futures.mjs';
-import {prepareSources,oracleSource,sourceDiscoveryInstruction,parseSourceDiscovery} from './perspectives.mjs';
+import {prepareSources,oracleSource,sourceDiscoveryInstruction,parseSourceDiscovery,parseOracleMapping} from './perspectives.mjs';
 export const ROLES = ['AMPLIFIER','CROSS_POLLINATOR','MUTATOR','WILD_CARD'];
 const actions = ['EXPAND','CONNECT','MUTATE','BRANCH'];
 const canon = v => v === null || typeof v !== 'object' ? JSON.stringify(v) : Array.isArray(v) ? '['+v.map(canon).join(',')+']' : '{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canon(v[k])).join(',')+'}';
@@ -44,10 +44,26 @@ export async function runInquiry({question,observations=[],numericalScenarios=[]
   neutralContext.push(...sourceSet.map(s=>({kind:'DISCOVERY_SOURCE',source:s.ref,statement:s.excerpt,status:s.evidenceStatus,sourceKind:s.kind})));
   if(priorRun&&priorRun.mode!==mode)throw Error("Prior run mode mismatch");
   if(priorRun)neutralContext.push(...priorRun.rounds.flatMap(r=>r.testPlans.map(p=>({statement:p.question,source:'prior-inquiry-question:'+p.id,observedAt:priorRun.completedAt,kind:'OPEN_QUESTION'}))));
-  const call=async(stage,input,parse)=>{if(calls.length>=maxCalls)throw Error('Call budget exhausted');const requestDigest=digest({stage,input});const output=await execute(stage,input);const parsed=parse(output);calls.push({stage,requestDigest,responseDigest:digest(output),modelId});return parsed};
+  const call=async(stage,input,parse,{repair=false}={})=>{
+    for(let attempt=0;;attempt++){
+      if(calls.length>=maxCalls)throw Error('Call budget exhausted');
+      const entry={stage,requestDigest:digest({stage,input}),modelId};
+      calls.push(entry);
+      let output;
+      try{output=await execute(stage,input);entry.responseDigest=digest(output);}
+      catch(e){entry.status='FAILED';entry.error=String(e?.message??e).slice(0,500);throw e;}
+      try{return parse(output);}
+      catch(e){
+        entry.status='INVALID';entry.error=String(e?.message??e).slice(0,500);
+        entry.invalidOutput=output;
+        if(!repair||attempt!==0)throw e;
+        input={...input,repair:{error:entry.error,previous:output},instruction:input.instruction+' Correct the rejected JSON using the exact requested schema. Do not add fields.'};
+      }
+    }
+  };
   for(let cycle=1;cycle<=cycles;cycle++){
     const common={question,context:neutralContext,cycle};
-    const discoveries=sourceSet.length?await call('discover',{...common,sources:sourceSet,instruction:sourceDiscoveryInstruction},o=>parseSourceDiscovery(o,sourceSet)):null;
+    const discoveries=sourceSet.length?await call('discover',{...common,sources:sourceSet,instruction:sourceDiscoveryInstruction},o=>parseSourceDiscovery(o,sourceSet),{repair:true}):null;
     const perspectives=discoveries===null?await call('discover',{...common,instruction:'Identify 3 to 6 materially different perspectives or mechanisms, including overlooked ones. Return {perspectives:[string]}. No scoring.'},o=>{exact(o,['perspectives']);const p=strings(o.perspectives,'perspectives',3,6);if(new Set(p.map(x=>x.toLowerCase())).size!==p.length)throw Error('Duplicate perspectives');return p}):discoveries.map(c=>c.unaskedQuestion);
     if(discoveries!==null&&!discoveries.length){rounds.push({cycle,perspectives,discoveries,ideas:[],simulations:[],challenges:[],testPlans:[]});break;}
     const oracleFeedback=[];
@@ -55,14 +71,33 @@ export async function runInquiry({question,observations=[],numericalScenarios=[]
       for(const discovery of discoveries){
         if(oracleRuns.length>=maxOracleCalls||sourceSet.length>=20)break;
         const request={schemaVersion:'oracle.factory-request.v1',operation:'question',question:discovery.unaskedQuestion};
-        const entry={cycle,sourceRef:discovery.sourceRef,request,status:'FAILED'};
+        let entry={cycle,sourceRef:discovery.sourceRef,request,status:'FAILED'};
         oracleRuns.push(entry);
         try{
-          const response=await oracleExplore(structuredClone(request));
+          let response=await oracleExplore(structuredClone(request));
           exact(response,['receipt','paths']);
           if(response.receipt?.schemaVersion!=='oracle.factory-result.v1'||response.receipt.operation!=='question'||response.receipt.evidenceLevel!=='exploratory-simulation')throw Error('Unexpected Oracle receipt');
           if(response.receipt?.result?.status==='needs-model'){
-            entry.status='NEEDS_MODEL';entry.receipt=response.receipt;continue;
+            entry.status='NEEDS_MODEL';entry.receipt=response.receipt;
+            if(oracleRuns.length>=maxOracleCalls||calls.length>=maxCalls)continue;
+            const mapping=await call('oracle-map',{discovery,source:sourceSet.find(s=>s.ref===discovery.sourceRef),refusal:response.receipt.result,
+              instruction:'Propose a narrower executable model only when it preserves the hypothesis. Existing numerical domains include water reservoir, queue, thermal exchange, and adoption. Explicitly name the phenomenon. Preserve all supplied quantities; separate defaults. Return exactly {status:"proposed",question:string,assumptions:object,limitations:string} or {status:"unsupported",reason:string}. Assumptions are explicit numeric overrides accepted by the simulator. No claim of equivalence.'},parseOracleMapping,{repair:true});
+            if(!mapping){entry.mappingStatus='UNSUPPORTED';continue;}
+            const mapped={...request,question:mapping.question,assumptions:mapping.assumptions};
+            const next={cycle,sourceRef:discovery.sourceRef,request:mapped,originalQuestion:request.question,mappingLimitations:mapping.limitations,status:'FAILED'};
+            oracleRuns.push(next);entry=next;
+            response=await oracleExplore(structuredClone(mapped));
+            exact(response,['receipt','paths']);
+            if(response.receipt?.schemaVersion!=='oracle.factory-result.v1'||response.receipt.operation!=='question'||response.receipt.evidenceLevel!=='exploratory-simulation')throw Error('Unexpected Oracle receipt');
+            next.receipt=response.receipt;next.paths=response.paths;
+            if(response.receipt?.result?.status==='needs-model'){next.status='NEEDS_MODEL';continue;}
+            const source=oracleSource(response.receipt,response.paths);
+            if(sourceSet.some(s=>s.ref===source.ref)){next.status='DUPLICATE';continue;}
+            const prepared=prepareSources([source])[0];
+            sourceSet=[...sourceSet,prepared];
+            oracleFeedback.push({kind:'DISCOVERY_SOURCE',source:prepared.ref,statement:prepared.excerpt,status:prepared.evidenceStatus,sourceKind:prepared.kind,mappingLimitations:mapping.limitations,originalQuestion:request.question});
+            next.status='SIMULATED_NOT_OBSERVED';next.resultSource=prepared.ref;
+            continue;
           }
           const source=oracleSource(response.receipt,response.paths);
           entry.receipt=response.receipt;entry.paths=response.paths;
