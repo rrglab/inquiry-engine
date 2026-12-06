@@ -63,7 +63,7 @@ export function parseSourceDiscovery(output,sources){
 
 // A model may propose a narrower executable representation, not silently replace
 // the original research question. Oracle retains ownership of model validation.
-export function parseOracleMapping(value){
+export function parseOracleMapping(value,originalQuestion=""){
   if(exact(value,['status','reason'])&&value.status==='unsupported'&&nonempty(value.reason))return null;
   if(!exact(value,['status','question','assumptions','limitations'])||value.status!=='proposed'||
     !nonempty(value.question)||value.question.length>1000||!nonempty(value.limitations)||
@@ -72,6 +72,18 @@ export function parseOracleMapping(value){
   for(const [k,v] of Object.entries(value.assumptions)){
     if(!/^[a-zA-Z][a-zA-Z0-9.]{0,63}$/.test(k)||['constructor','prototype'].includes(k)||
       typeof v!=='number'||!Number.isFinite(v))throw Error('Invalid Oracle assumption');
+  }
+  // Narrow independent arithmetic check for explicitly quantified demand changes.
+  // This is not a general semantic-equivalence certificate.
+  const baseline=originalQuestion.match(/\bdemand\s+(?:is\s+)?(\d+(?:\.\d+)?)\s+liters? per step\b/i);
+  const alternative=originalQuestion.match(/\bdemand\s+(?:is\s+)?(?:reduced|lowered|decreased)\s+to\s+(\d+(?:\.\d+)?)\s+liters? per step\b/i);
+  if(baseline&&alternative&&/\breservoir\b/i.test(value.question)){
+    const b=Number(baseline[1]),a=Number(alternative[1]);
+    if(b>0&&a>=0&&a<=b){
+      const saving=100*(b-a)/b;
+      if(value.assumptions.demand!==b||Math.abs((value.assumptions.saving??-1)-saving)>1e-8)
+        throw Error('Explicit demand change requires demand:'+b+' and saving:'+saving+'; reduction is dry-world inflow, NOT demand.');
+    }
   }
   return {question:value.question,assumptions:value.assumptions,limitations:value.limitations};
 }

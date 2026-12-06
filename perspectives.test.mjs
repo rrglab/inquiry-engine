@@ -77,3 +77,10 @@ test('partial recovery preserves good candidates and never relabels invalid evid
  assert.match(recovered.rejected[0].error,/Invalid source status/);
  assert.throws(()=>recoverSourceDiscovery({candidates:[bad]},s),/No valid/);
 });
+test('quantified demand change cannot silently map to dry-inflow reduction',async()=>{
+ const {parseOracleMapping}=await import('./perspectives.mjs');
+ const original='If initial reserve is 1000 liters, baseline inflow is 80 liters per step and demand is 100 liters per step, how much reserve remains after 20 steps if demand is reduced to 90 liters per step under an alternative policy?';
+ const mapped={status:'proposed',question:'Water reservoir demand conservation',assumptions:{initial:1000,inflow:80,demand:100,steps:20,reduction:10},limitations:'Illustrative'};
+ assert.throws(()=>parseOracleMapping(mapped,original),/saving:10/);
+ assert.equal(parseOracleMapping({...mapped,assumptions:{initial:1000,inflow:80,demand:100,steps:20,saving:10}},original).assumptions.saving,10);
+});
