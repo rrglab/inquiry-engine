@@ -8,7 +8,7 @@ export const digest = v => createHash('sha256').update(canon(v)).digest('hex');
 const str = (v,n) => {if(typeof v !== 'string'||!v.trim()||v.length>12000) throw Error('Invalid '+n);return v.trim()};
 const list = (v,n,min=1,max=12) => {if(!Array.isArray(v)||v.length<min||v.length>max) throw Error('Invalid '+n);return v};
 const strings = (v,n,min=1,max=12) => list(v,n,min,max).map(x=>str(x,n));
-const exact = (v,keys) => {if(!v||typeof v!=='object'||Array.isArray(v)||Object.keys(v).some(k=>!keys.includes(k))||keys.some(k=>!Object.hasOwn(v,k)))throw Error('Unexpected response fields');return v};
+const exact = (v,keys) => {if(!v||typeof v!=='object'||Array.isArray(v)||Object.keys(v).some(k=>!keys.includes(k))||keys.some(k=>!Object.hasOwn(v,k)))throw Error('Unexpected response fields; required: '+keys.join(',')+'; received: '+(v&&typeof v==='object'?Object.keys(v).join(','):'non-object'));return v};
 const id = (prefix,v) => prefix+'-'+digest(v).slice(0,20);
 const spec = {AMPLIFIER:'Extend consequences and scope',CROSS_POLLINATOR:'Connect distant domains and mechanisms',MUTATOR:'Invert or change assumptions',WILD_CARD:'Explore surprising alternatives'};
 export function makeModel({baseUrl,apiKey,model,timeoutMs=90000,maxTokens=8192}) {
@@ -44,7 +44,7 @@ export async function runInquiry({question,observations=[],numericalScenarios=[]
   neutralContext.push(...sourceSet.map(s=>({kind:'DISCOVERY_SOURCE',source:s.ref,statement:s.excerpt,status:s.evidenceStatus,sourceKind:s.kind})));
   if(priorRun&&priorRun.mode!==mode)throw Error("Prior run mode mismatch");
   if(priorRun)neutralContext.push(...priorRun.rounds.flatMap(r=>r.testPlans.map(p=>({statement:p.question,source:'prior-inquiry-question:'+p.id,observedAt:priorRun.completedAt,kind:'OPEN_QUESTION'}))));
-  const call=async(stage,input,parse,{repair=false,recover=null}={})=>{
+  const call=async(stage,input,parse,{repair=mode==='live',recover=null}={})=>{
     for(let attempt=0;;attempt++){
       if(calls.length>=maxCalls)throw Error('Call budget exhausted');
       const entry={stage,requestDigest:digest({stage,input}),modelId};
@@ -117,7 +117,7 @@ export async function runInquiry({question,observations=[],numericalScenarios=[]
     }
     const simulations=[];
     for(const [i,perspective] of perspectives.entries()){
-      const rows=await call('simulate',{...common,perspective,ideas,instruction:'Explore a baseline and changed conditions. Return {scenarios:[{assumptions:[string],change:string,consequence:string,ideaIds:[string]}]} with 2 to 4 distinct counterfactuals. No claim of real observations.'},o=>{exact(o,['scenarios']);return list(o.scenarios,'scenarios',2,4).map(s=>{exact(s,['assumptions','change','consequence','ideaIds']);const ideaIds=strings(s.ideaIds,'ideaIds');if(ideaIds.some(k=>!ideas.some(i=>i.id===k)))throw Error('Unknown idea reference');return {assumptions:strings(s.assumptions,'assumptions'),change:str(s.change,'change'),consequence:str(s.consequence,'consequence'),ideaIds}})});
+      const rows=await call('simulate',{...common,perspective,ideas,instruction:'Explore a baseline and changed conditions. Return {scenarios:[{assumptions:[string],change:string,consequence:string,ideaIds:[string]}]} with 2 to 4 distinct counterfactuals. Each scenario MUST have all four fields. Copy one or more exact idea IDs from the current ideas list. The consequence is a hypothetical effect, not the intervention itself. No claim of real observations.'},o=>{exact(o,['scenarios']);return list(o.scenarios,'scenarios',2,4).map(s=>{exact(s,['assumptions','change','consequence','ideaIds']);const ideaIds=strings(s.ideaIds,'ideaIds');if(ideaIds.some(k=>!ideas.some(i=>i.id===k)))throw Error('Unknown idea reference');return {assumptions:strings(s.assumptions,'assumptions'),change:str(s.change,'change'),consequence:str(s.consequence,'consequence'),ideaIds}})});
       rows.forEach((s,j)=>simulations.push({...s,id:id('sim',[runId,cycle,i,j]),perspective,status:'SIMULATED_NOT_OBSERVED'}));
     }
     const allowedTargets=[...ideas,...simulations].map(x=>x.id);

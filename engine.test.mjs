@@ -27,3 +27,12 @@ test('falsification repairs a prior-cycle test reference within budget',async()=
  assert.equal(repairs,1);assert.equal(r.calls.length,21);assert.equal(r.calls.filter(c=>c.status==='INVALID').length,1);
  function fixtureChallenges(x){return x.simulations.slice(0,2).map(s=>({targetId:s.id,alternative:'other cause',discriminator:'contrast'}));}
 });
+test('live stage schema repair is bounded and explicit',async()=>{
+ let count=0;
+ const r=await runInquiry({...opts,mode:'live',maxCalls:11,execute:async(stage,x)=>{
+  if(stage==='simulate'&&count++===0)return {scenarios:[{assumptions:['fixed'],change:'A'},{assumptions:['fixed'],change:'B'}]};
+  if(stage==='simulate'&&x.repair){assert.match(x.repair.error,/consequence,ideaIds/);}
+  return fixture(stage,x);
+ }});
+ assert.equal(r.calls.length,11);assert.equal(r.calls.filter(c=>c.status==='INVALID').length,1);
+});
