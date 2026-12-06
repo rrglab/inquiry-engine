@@ -55,3 +55,10 @@ test('mapping does not evade Oracle call ceiling',async()=>{
  const r=await runInquiry({question:'Water supply',sources:[seed],execute,mode:'fixture',modelId:'fixture',cycles:2,maxOracleCalls:1,oracleExplore:async()=>({receipt:{...receipt,result:{status:'needs-model'}},paths:[]})});
  assert.equal(r.oracleRuns.length,1);assert.equal(r.calls.filter(c=>c.stage==='oracle-map').length,0);
 });
+test('actual simulator constraints accompany selected numerical results',()=>{
+ const r=structuredClone(receipt);
+ r.result.plan={notes:['No backlog is modeled.','Illustrative fixed rates.']};
+ const paths=selectOraclePaths(r);
+ assert.ok(paths.some(p=>p.join('/')==='plan/notes/0'));
+ assert.ok(paths.some(p=>p.at(-1)==='reserve'));
+});
