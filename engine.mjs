@@ -1,6 +1,6 @@
 import {createHash, randomUUID} from 'node:crypto';
 import {runParallelFutures} from './parallel-futures.mjs';
-import {prepareSources,oracleSource,sourceDiscoveryInstruction,parseSourceDiscovery,parseOracleMapping,recoverSourceDiscovery} from './perspectives.mjs';
+import {prepareSources,oracleSource,sourceDiscoveryInstruction,parseSourceDiscovery,parseOracleMapping,recoverSourceDiscovery,discoverySources} from './perspectives.mjs';
 export const ROLES = ['AMPLIFIER','CROSS_POLLINATOR','MUTATOR','WILD_CARD'];
 const actions = ['EXPAND','CONNECT','MUTATE','BRANCH'];
 const canon = v => v === null || typeof v !== 'object' ? JSON.stringify(v) : Array.isArray(v) ? '['+v.map(canon).join(',')+']' : '{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canon(v[k])).join(',')+'}';
@@ -64,7 +64,7 @@ export async function runInquiry({question,observations=[],numericalScenarios=[]
   };
   for(let cycle=1;cycle<=cycles;cycle++){
     const common={question,context:neutralContext,cycle};
-    const discoveries=sourceSet.length?await call('discover',{...common,sources:sourceSet,instruction:sourceDiscoveryInstruction},o=>parseSourceDiscovery(o,sourceSet),{repair:true,recover:o=>recoverSourceDiscovery(o,sourceSet)}):null;
+    const discoveries=sourceSet.length?await call('discover',{...common,sources:discoverySources(sourceSet),instruction:sourceDiscoveryInstruction},o=>parseSourceDiscovery(o,sourceSet),{repair:true,recover:o=>recoverSourceDiscovery(o,sourceSet)}):null;
     const perspectives=discoveries===null?await call('discover',{...common,instruction:'Identify 3 to 6 materially different perspectives or mechanisms, including overlooked ones. Return {perspectives:[string]}. No scoring.'},o=>{exact(o,['perspectives']);const p=strings(o.perspectives,'perspectives',3,6);if(new Set(p.map(x=>x.toLowerCase())).size!==p.length)throw Error('Duplicate perspectives');return p}):discoveries.map(c=>c.unaskedQuestion);
     if(discoveries!==null&&!discoveries.length){rounds.push({cycle,perspectives,discoveries,ideas:[],simulations:[],challenges:[],testPlans:[]});break;}
     const oracleFeedback=[];
