@@ -62,3 +62,44 @@ test('actual simulator constraints accompany selected numerical results',()=>{
  assert.ok(paths.some(p=>p.join('/')==='plan/notes/0'));
  assert.ok(paths.some(p=>p.at(-1)==='reserve'));
 });
+
+test('generated fallback keeps original question and actual journey operation',async()=>{
+ const original='Can reviewer overhead erase savings from assisted coding?';
+ const journey={...receipt,operation:'journey',result:receipt.result.journey};
+ const requests=[],notes=['Illustrative assumptions; no observed performance.'];
+ const explore=async req=>{requests.push(req);return requests.length===1?{receipt:{...receipt,result:{status:'needs-model'}},paths:[]}:{receipt:journey,paths:selectOraclePaths(journey)};};
+ explore.generate=async(question,invoke)=>{
+  assert.equal(question,original);
+  return invoke('Construct a declarative model or abstain');
+ };
+ const r=await runInquiry({question:'Water supply',sources:[seed],mode:'fixture',modelId:'fixture',cycles:2,maxOracleCalls:2,maxCalls:25,
+ execute:async(stage,x)=>{
+  if(stage==='discover'&&x.cycle===1)return {candidates:[candidate(x.sources[0],original)]};
+  if(stage==='oracle-generate')return {status:'ready',engine:'world.explore.v1',input:{problem:{},budget:10},notes};
+  return execute(stage,x);
+ },oracleExplore:explore});
+ assert.equal(requests[1].operation,'journey');
+ assert.equal(requests[1].question,original);
+ assert.equal(r.oracleRuns[1].receipt.operation,'journey');
+ assert.equal(r.oracleRuns[1].status,'SIMULATED_NOT_OBSERVED');
+ assert.deepEqual(r.oracleRuns[1].modelNotes,notes);
+ assert.equal(r.calls.filter(c=>c.stage==='oracle-generate').length,1);
+ assert.equal(r.validation,'NOT_PERFORMED');
+});
+
+test('generated refusal stays a refusal and creates no synthetic observation',async()=>{
+ const original='Does a member firm require global approval?';
+ const requests=[];
+ const explore=async req=>{requests.push(req);return {receipt:{...receipt,result:{status:'needs-model'}},paths:[]};};
+ explore.generate=async()=>({status:'needs-model',reason:'Requires evidence of actual policy'});
+ const r=await runInquiry({question:'Water supply',sources:[seed],mode:'fixture',modelId:'fixture',cycles:2,
+ execute:async(stage,x)=>stage==='discover'&&x.cycle===1?{candidates:[candidate(x.sources[0],original)]}:execute(stage,x),oracleExplore:explore});
+ assert.equal(requests.length,1);
+ assert.equal(r.oracleRuns[0].mappingStatus,'UNSUPPORTED');
+ assert.equal(r.sources.length,1);
+});
+
+test('queue journey selects actual numeric outcomes',()=>{
+ const r={operation:'journey',result:{events:[{type:'result',state:{results:[{id:'baseline',mean:3,p90:5,over:0.1,utilization:0.5}]}}]}};
+ assert.ok(selectOraclePaths(r).some(p=>p.at(-1)==='mean'));
+});
