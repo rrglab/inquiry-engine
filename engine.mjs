@@ -81,6 +81,28 @@ export async function runInquiry({question,observations=[],numericalScenarios=[]
           if(response.receipt?.result?.status==='needs-model'){
             entry.status='NEEDS_MODEL';entry.receipt=response.receipt;
             if(oracleRuns.length>=maxOracleCalls||calls.length>=maxCalls)continue;
+            if(typeof oracleExplore.generate==='function'){
+              const model=await oracleExplore.generate(request.question,instruction=>call('oracle-generate',{
+                discovery,source:sourceSet.find(s=>s.ref===discovery.sourceRef),refusal:response.receipt.result,
+                instruction:instruction+' Do not simulate factual, legal, consent or approval requirements. For mixed questions, model only the separable quantitative mechanism and explicitly state what remains untested; otherwise abstain.'
+              },o=>o));
+              entry.generatedModel=model;
+              if(model.status!=='ready'){entry.mappingStatus='UNSUPPORTED';continue;}
+              const generated={schemaVersion:request.schemaVersion,operation:'journey',question:request.question,engine:model.engine,input:model.input};
+              const next={cycle,sourceRef:discovery.sourceRef,request:generated,originalQuestion:request.question,modelNotes:model.notes,status:'FAILED'};
+              oracleRuns.push(next);entry=next;
+              response=await oracleExplore(structuredClone(generated));
+              exact(response,['receipt','paths']);
+              if(response.receipt?.schemaVersion!=='oracle.factory-result.v1'||response.receipt.operation!=='journey'||response.receipt.evidenceLevel!=='exploratory-simulation')throw Error('Unexpected Oracle journey receipt');
+              next.receipt=response.receipt;next.paths=response.paths;
+              const source=oracleSource(response.receipt,response.paths);
+              if(sourceSet.some(s=>s.ref===source.ref)){next.status='DUPLICATE';continue;}
+              const prepared=prepareSources([source])[0];
+              sourceSet=[...sourceSet,prepared];
+              oracleFeedback.push({kind:'DISCOVERY_SOURCE',source:prepared.ref,statement:prepared.excerpt,status:prepared.evidenceStatus,sourceKind:prepared.kind,modelNotes:model.notes,originalQuestion:request.question});
+              next.status='SIMULATED_NOT_OBSERVED';next.resultSource=prepared.ref;
+              continue;
+            }
             const mapping=await call('oracle-map',{discovery,source:sourceSet.find(s=>s.ref===discovery.sourceRef),refusal:response.receipt.result,
               instruction:'Propose a narrower executable model only when it preserves the hypothesis. Use a supported simple template and its exact parameter IDs only: water reservoir (initial, inflow, demand, reduction, saving, steps); queue (arrival, service, servers, increase, extra, target, hours); thermal exchange (initial, ambient, rate, steps, target); adoption (population, initial, rate, boost, steps). Explicitly include the literal domain word reservoir, queue, temperature or adoption in the proposed question. Reservoir saving is percentage demand conservation. Reservoir reduction is percentage DRY-WORLD INFLOW reduction ONLY; never use reduction for demand. Reducing demand from 100 to 90 requires assumptions demand:100 and saving:10; omit reduction unless the question explicitly changes dry-world inflow. Preserve explicit original initial, inflow and steps. Never add descriptive strings or invented field names to assumptions; put those in limitations. If the hypothesis needs an unsupported mechanism, return unsupported. Preserve all supplied quantities; separate defaults. Return exactly {status:"proposed",question:string,assumptions:object,limitations:string} or {status:"unsupported",reason:string}. Assumptions are explicit numeric overrides accepted by the simulator. No claim of equivalence.'},o=>parseOracleMapping(o,request.question),{repair:true});
             if(!mapping){entry.mappingStatus='UNSUPPORTED';continue;}
