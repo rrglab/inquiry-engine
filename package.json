@@ -14,7 +14,8 @@
     "inquiry-structural": "./structural-cli.mjs",
     "inquiry-adaptive": "./adaptive-cli.mjs",
     "inquiry-continuous": "./continuous-cli.mjs",
-    "inquiry-inverse": "./inverse-cli.mjs"
+    "inquiry-inverse": "./inverse-cli.mjs",
+    "inquiry-calibrate": "./calibrate-cli.mjs"
   },
   "scripts": {
     "test": "node --test"
