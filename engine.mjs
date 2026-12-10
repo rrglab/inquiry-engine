@@ -26,12 +26,19 @@ export function makeModel({baseUrl,apiKey,model,timeoutMs=90000,maxTokens=8192})
     try{return JSON.parse(raw.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,''));}catch{throw Error('Model returned invalid JSON at '+stage);}
   };
 }
-export async function runInquiry({question,observations=[],numericalScenarios=[],sources=[],oracleReceipts=[],oracleExplore=null,maxOracleCalls=6,priorRun=null,execute,modelId,mode='live',cycles=1,maxCalls=40}) {
+export async function runInquiry({question,observations=[],numericalScenarios=[],sources=[],oracleReceipts=[],oracleExplore=null,maxOracleCalls=6,priorRun=null,execute,modelId,mode='live',cycles=1,maxCalls=40,runIdentity=null}) {
   question=str(question,'question'); if(typeof execute!=='function'||!modelId||!['live','fixture'].includes(mode))throw Error('Explicit executor, model identity and mode required');
   if(!Number.isInteger(cycles)||cycles<1||cycles>3||!Number.isInteger(maxCalls)||maxCalls<1||maxCalls>100)throw Error('Invalid budget');
   if(oracleExplore!==null&&(typeof oracleExplore!=='function'||!Number.isInteger(maxOracleCalls)||maxOracleCalls<1||maxOracleCalls>18))throw Error('Invalid Oracle exploration configuration');
   const oracleRuns=[];
-  const runId=randomUUID(),startedAt=new Date().toISOString(),calls=[],rounds=[];
+  // A caller may bind an immutable identity to a durable journal. This
+  // preserves all generated IDs across deterministic replay of recorded steps.
+  if(runIdentity!==null){
+    exact(runIdentity,['runId','startedAt']);
+    if(typeof runIdentity.runId!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(runIdentity.runId)||
+       typeof runIdentity.startedAt!=='string'||!Number.isFinite(Date.parse(runIdentity.startedAt)))throw Error('Invalid durable run identity');
+  }
+  const runId=runIdentity?.runId??randomUUID(),startedAt=runIdentity?.startedAt??new Date().toISOString(),calls=[],rounds=[];
   const supplied=list(observations,'observations',0,50).map(o=>{exact(o,['statement','source','observedAt']); const observedAt=str(o.observedAt,'observedAt');if(!Number.isFinite(Date.parse(observedAt)))throw Error('Invalid observedAt');return {statement:str(o.statement,'statement'),source:str(o.source,'source'),observedAt,status:'USER_SUPPLIED_UNVERIFIED'}});
   if(priorRun!==null){const {receiptDigest,...payload}=priorRun;if(receiptDigest!==digest(payload)||priorRun.question!==question||priorRun.schemaVersion!=='inquiry-run.v1')throw Error('Invalid prior run');}
   const numericReceipts=list(numericalScenarios,'numericalScenarios',0,10).map(s=>({status:'SIMULATED_NOT_OBSERVED',scenario:s,receipt:runParallelFutures(s)}));
@@ -129,7 +136,7 @@ export async function runInquiry({question,observations=[],numericalScenarios=[]
           sourceSet=[...sourceSet,prepared];
           oracleFeedback.push({kind:'DISCOVERY_SOURCE',source:prepared.ref,statement:prepared.excerpt,status:prepared.evidenceStatus,sourceKind:prepared.kind});
           entry.status='SIMULATED_NOT_OBSERVED';entry.resultSource=prepared.ref;
-        }catch(e){entry.error=String(e?.message??e).slice(0,500);}
+        }catch(e){if(e?.code==='INQUIRY_INTERRUPTED')throw e;entry.error=String(e?.message??e).slice(0,500);}
       }
     }
     const ideas=[];

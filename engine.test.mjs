@@ -36,3 +36,20 @@ test('live stage schema repair is bounded and explicit',async()=>{
  }});
  assert.equal(r.calls.length,11);assert.equal(r.calls.filter(c=>c.status==='INVALID').length,1);
 });
+
+test('durable identity reconstructs exact model request stream after a pause',async()=>{
+ const identity={runId:'98cdcb91-7614-48fc-a99e-130f317122db',startedAt:'2026-12-10T16:00:00.000Z'};
+ const saved=[];let n=0;
+ await assert.rejects(runInquiry({...opts,runIdentity:identity,execute:async(stage,x)=>{
+  if(n++===7)throw Error('WAITING_QUOTA');
+  const output=await fixture(stage,x);saved.push({stage,x,output});return output;
+ }}),/WAITING_QUOTA/);
+ let reused=0,actual=0;
+ const r=await runInquiry({...opts,runIdentity:identity,execute:async(stage,x)=>{
+  if(reused<saved.length){const p=saved[reused++];assert.deepEqual({stage,x},{stage:p.stage,x:p.x});return p.output;}
+  actual++;return fixture(stage,x);
+ }});
+ assert.equal(reused,7);assert.equal(actual,3);assert.equal(r.runId,identity.runId);assert.equal(r.startedAt,identity.startedAt);
+ assert.equal(r.calls.length,10);assert.equal(toSynapseHandoff(r).ideas.length,12);
+ await assert.rejects(runInquiry({...opts,runIdentity:{...identity,runId:'invalid'}}),/Invalid durable/);
+});
