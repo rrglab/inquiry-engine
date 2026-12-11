@@ -26,8 +26,9 @@ export function makeModel({baseUrl,apiKey,model,timeoutMs=90000,maxTokens=8192})
     try{return JSON.parse(raw.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,''));}catch{throw Error('Model returned invalid JSON at '+stage);}
   };
 }
-export async function runInquiry({question,observations=[],numericalScenarios=[],sources=[],oracleReceipts=[],oracleExplore=null,maxOracleCalls=6,priorRun=null,execute,modelId,mode='live',cycles=1,maxCalls=40,runIdentity=null}) {
+export async function runInquiry({question,observations=[],numericalScenarios=[],sources=[],oracleReceipts=[],oracleExplore=null,maxOracleCalls=6,priorRun=null,execute,modelId,mode='live',cycles=1,maxCalls=40,runIdentity=null,referenceMode='stable-id'}) {
   question=str(question,'question'); if(typeof execute!=='function'||!modelId||!['live','fixture'].includes(mode))throw Error('Explicit executor, model identity and mode required');
+  if(!['stable-id','cycle-alias'].includes(referenceMode))throw Error('Invalid reference mode');
   if(!Number.isInteger(cycles)||cycles<1||cycles>3||!Number.isInteger(maxCalls)||maxCalls<1||maxCalls>100)throw Error('Invalid budget');
   if(oracleExplore!==null&&(typeof oracleExplore!=='function'||!Number.isInteger(maxOracleCalls)||maxOracleCalls<1||maxOracleCalls>18))throw Error('Invalid Oracle exploration configuration');
   const oracleRuns=[];
@@ -144,19 +145,47 @@ export async function runInquiry({question,observations=[],numericalScenarios=[]
       const role=ROLES[i]; const texts=await call('generate',{...common,role,perspectives,...(discoveries===null?{}:{discoveries}),instruction:spec[role]+'. Return {ideas:[string]} with 3 to 6 speculative alternatives. Do not evaluate or reject.'},o=>{exact(o,['ideas']);return strings(o.ideas,'ideas',3,6)});
       for(const [j,text] of texts.entries())ideas.push({id:id('idea',[runId,cycle,role,j]),role,action:actions[i],text,status:'SPECULATIVE'});
     }
+    // Model-facing aliases are exact, cycle-scoped and typed. Durable IDs
+    // remain unchanged in the sealed result. Never guess a reference.
+    const aliases=new Map(), reverse=new Map();
+    const alias=(x,prefix,n)=>{
+      if(referenceMode==='stable-id')return x;
+      const key=prefix+cycle+'-'+(n+1);
+      aliases.set(x.id,key);reverse.set(key,x.id);return {...x,id:key};
+    };
+    const shownIdeas=ideas.map((x,i)=>alias(x,'I',i));
+    const resolve=(key,allowed,description)=>{
+      const actual=referenceMode==='cycle-alias'?reverse.get(key):key;
+      if(!allowed.some(x=>x.id===actual)){
+        if(referenceMode==='stable-id'){
+          if(description.startsWith('Unknown challenge target'))throw Error('Unknown challenge target: '+String(key).slice(0,100)+'; choose only from allowedTargets');
+          throw Error(description.startsWith('Unknown challenge')?'Unknown challenge':description);
+        }
+        throw Error(description+': '+String(key).slice(0,100));
+      }
+      return actual;
+    };
     const simulations=[];
     for(const [i,perspective] of perspectives.entries()){
-      const rows=await call('simulate',{...common,perspective,ideas,instruction:'Explore a baseline and changed conditions. Return {scenarios:[{assumptions:[string],change:string,consequence:string,ideaIds:[string]}]} with 2 to 4 distinct counterfactuals. Each scenario MUST have all four fields. Copy one or more exact idea IDs from the current ideas list. The consequence is a hypothetical effect, not the intervention itself. No claim of real observations.'},o=>{exact(o,['scenarios']);return list(o.scenarios,'scenarios',2,4).map(s=>{exact(s,['assumptions','change','consequence','ideaIds']);const ideaIds=strings(s.ideaIds,'ideaIds');if(ideaIds.some(k=>!ideas.some(i=>i.id===k)))throw Error('Unknown idea reference');return {assumptions:strings(s.assumptions,'assumptions'),change:str(s.change,'change'),consequence:str(s.consequence,'consequence'),ideaIds}})});
+      const rows=await call('simulate',{...common,perspective,ideas:shownIdeas,instruction:'Explore a baseline and changed conditions. Return {scenarios:[{assumptions:[string],change:string,consequence:string,ideaIds:[string]}]} with 2 to 4 distinct counterfactuals. Each scenario MUST have all four fields. Copy one or more exact idea IDs from the current ideas list. The consequence is a hypothetical effect, not the intervention itself. No claim of real observations.'},o=>{exact(o,['scenarios']);return list(o.scenarios,'scenarios',2,4).map(s=>{exact(s,['assumptions','change','consequence','ideaIds']);const ideaIds=strings(s.ideaIds,'ideaIds').map(k=>resolve(k,ideas,'Unknown idea reference'));return {assumptions:strings(s.assumptions,'assumptions'),change:str(s.change,'change'),consequence:str(s.consequence,'consequence'),ideaIds}})});
       rows.forEach((s,j)=>simulations.push({...s,id:id('sim',[runId,cycle,i,j]),perspective,status:'SIMULATED_NOT_OBSERVED'}));
     }
-    const allowedTargets=[...ideas,...simulations].map(x=>x.id);
-    const challenges=await call('falsify',{...common,ideas,simulations,allowedTargets,instruction:'Independently challenge mechanisms and assumptions. Return {challenges:[{targetId:string,alternative:string,discriminator:string}]} with 3 to 8 distinct challenges. Every targetId must be chosen from allowedTargets of THIS cycle. Prior-cycle test IDs are not valid targets.'},o=>{exact(o,['challenges']);return list(o.challenges,'challenges',3,8).map((c,i)=>{exact(c,['targetId','alternative','discriminator']);if(![...ideas,...simulations].some(x=>x.id===c.targetId))throw Error('Unknown challenge target: '+String(c.targetId).slice(0,100)+'; choose only from allowedTargets');return {id:id('challenge',[runId,cycle,i]),targetId:c.targetId,alternative:str(c.alternative,'alternative'),discriminator:str(c.discriminator,'discriminator')}})},{repair:true});
-    const testPlans=await call('experiment',{...common,challenges,allowedChallengeIds:challenges.map(c=>c.id),instruction:'Use only allowedChallengeIds from the current cycle. Return {tests:[{challengeId:string,question:string,measurement:string,control:string,expectedDifference:string,falsifier:string}]} with 2 to 6 prospective tests. No claim of execution.'},o=>{exact(o,['tests']);return list(o.tests,'tests',2,6).map((t,i)=>{exact(t,['challengeId','question','measurement','control','expectedDifference','falsifier']);if(!challenges.some(c=>c.id===t.challengeId))throw Error('Unknown challenge');return {id:id('test',[runId,cycle,i]),...Object.fromEntries(Object.entries(t).map(([k,v])=>[k,str(v,k)])),status:'PROPOSED_NOT_EXECUTED'}})},{repair:true});
+    const shownSimulations=simulations.map((x,i)=>{
+      const shown=alias(x,'S',i);
+      return referenceMode==='cycle-alias'?{...shown,ideaIds:x.ideaIds.map(k=>aliases.get(k))}:shown;
+    });
+    const allowedTargets=[...shownIdeas,...shownSimulations].map(x=>x.id);
+    const challenges=await call('falsify',{...common,ideas:shownIdeas,simulations:shownSimulations,allowedTargets,instruction:'Independently challenge mechanisms and assumptions. Return {challenges:[{targetId:string,alternative:string,discriminator:string}]} with 3 to 8 distinct challenges. Every targetId must be chosen from allowedTargets of THIS cycle. Prior-cycle test IDs are not valid targets.'},o=>{exact(o,['challenges']);return list(o.challenges,'challenges',3,8).map((c,i)=>{exact(c,['targetId','alternative','discriminator']);const targetId=resolve(c.targetId,[...ideas,...simulations],'Unknown challenge target; choose only from allowedTargets');return {id:id('challenge',[runId,cycle,i]),targetId,alternative:str(c.alternative,'alternative'),discriminator:str(c.discriminator,'discriminator')}})},{repair:true});
+    const shownChallenges=challenges.map((x,i)=>{
+      const shown=alias(x,'C',i);
+      return referenceMode==='cycle-alias'?{...shown,targetId:aliases.get(x.targetId)}:shown;
+    });
+    const testPlans=await call('experiment',{...common,challenges:shownChallenges,allowedChallengeIds:shownChallenges.map(c=>c.id),instruction:'Use only allowedChallengeIds from the current cycle. Return {tests:[{challengeId:string,question:string,measurement:string,control:string,expectedDifference:string,falsifier:string}]} with 2 to 6 prospective tests. No claim of execution.'},o=>{exact(o,['tests']);return list(o.tests,'tests',2,6).map((t,i)=>{exact(t,['challengeId','question','measurement','control','expectedDifference','falsifier']);const challengeId=resolve(t.challengeId,challenges,'Unknown challenge; choose only from allowedChallengeIds');return {id:id('test',[runId,cycle,i]),...Object.fromEntries(Object.entries(t).map(([k,v])=>[k,str(v,k)])),challengeId,status:'PROPOSED_NOT_EXECUTED'}})},{repair:true});
     rounds.push({cycle,perspectives,...(discoveries===null?{}:{discoveries}),ideas,simulations,challenges,testPlans});
     // Only neutral open questions return to creativity; never ratings or rejection.
     neutralContext=[...neutralContext,...oracleFeedback,...simulations.map(s=>({statement:s.consequence,source:s.id,kind:'HYPOTHETICAL_CONSEQUENCE',assumptions:s.assumptions})),...testPlans.map(t=>({statement:t.question,source:t.id,kind:'OPEN_QUESTION'}))];
   }
-  const payload={schemaVersion:'inquiry-run.v1',runId,question,mode,modelId,startedAt,completedAt:new Date().toISOString(),priorRunDigest:priorRun?.receiptDigest??null,observations:supplied,numericReceipts,...(sourceSet.length?{sources:sourceSet,oracleReceipts}:{}),rounds,calls,...(oracleExplore?{oracleRuns,maxOracleCalls}:{}),validation:'NOT_PERFORMED',authority:'NONE'};
+  const payload={schemaVersion:'inquiry-run.v1',...(referenceMode==='cycle-alias'?{referenceMode}:{}),runId,question,mode,modelId,startedAt,completedAt:new Date().toISOString(),priorRunDigest:priorRun?.receiptDigest??null,observations:supplied,numericReceipts,...(sourceSet.length?{sources:sourceSet,oracleReceipts}:{}),rounds,calls,...(oracleExplore?{oracleRuns,maxOracleCalls}:{}),validation:'NOT_PERFORMED',authority:'NONE'};
   return {...payload,receiptDigest:digest(payload)};
 }
 export function toSynapseHandoff(run){

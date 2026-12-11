@@ -53,3 +53,42 @@ test('durable identity reconstructs exact model request stream after a pause',as
  assert.equal(r.calls.length,10);assert.equal(toSynapseHandoff(r).ideas.length,12);
  await assert.rejects(runInquiry({...opts,runIdentity:{...identity,runId:'invalid'}}),/Invalid durable/);
 });
+
+test('cycle aliases bind exactly to durable IDs and reject stale aliases',async()=>{
+ let priorAlias,repairs=0;
+ const r=await runInquiry({...opts,referenceMode:'cycle-alias',cycles:2,maxCalls:21,execute:async(stage,x)=>{
+   if(stage==='simulate')assert.ok(x.ideas.every(i=>new RegExp('^I'+x.cycle+'-[0-9]+$').test(i.id)));
+   if(stage==='experiment'){
+     assert.ok(x.allowedChallengeIds.every(i=>new RegExp('^C'+x.cycle+'-[0-9]+$').test(i)));
+     if(x.cycle===1)priorAlias=x.allowedChallengeIds[0];
+     if(x.cycle===2&&!x.repair){const out=await fixture(stage,x);out.tests[0].challengeId=priorAlias;return out;}
+     if(x.cycle===2){repairs++;assert.match(x.repair.error,/Unknown challenge/);}
+   }
+   return fixture(stage,x);
+ }});
+ assert.equal(repairs,1);
+ assert.equal(r.referenceMode,'cycle-alias');
+ for(const rd of r.rounds){
+   assert.ok(rd.simulations.every(s=>s.ideaIds.every(i=>rd.ideas.some(x=>x.id===i))));
+   assert.ok(rd.challenges.every(c=>[...rd.ideas,...rd.simulations].some(x=>x.id===c.targetId)));
+   assert.ok(rd.testPlans.every(t=>rd.challenges.some(c=>c.id===t.challengeId)));
+ }
+ assert.equal(toSynapseHandoff(r).ideas.length,24);
+});
+
+test('cycle aliases are deterministic across replay; no fuzzy matching',async()=>{
+ const identity={runId:'98cdcb91-7614-48fc-a99e-130f317122db',startedAt:'2026-12-10T16:00:00.000Z'};
+ const saved=[];
+ await runInquiry({...opts,referenceMode:'cycle-alias',runIdentity:identity,execute:async(stage,x)=>{
+  const out=await fixture(stage,x);saved.push({stage,x,out});return out;
+ }});
+ let i=0;
+ await runInquiry({...opts,referenceMode:'cycle-alias',runIdentity:identity,execute:async(stage,x)=>{
+  const prev=saved[i++];assert.deepEqual({stage,x},{stage:prev.stage,x:prev.x});return prev.out;
+ }});
+ await assert.rejects(runInquiry({...opts,referenceMode:'cycle-alias',execute:async(stage,x)=>{
+  const out=await fixture(stage,x);
+  if(stage==='experiment')out.tests[0].challengeId='C1-999';
+  return out;
+ }}),/Unknown challenge/);
+});
