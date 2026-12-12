@@ -132,3 +132,15 @@ See `research/inverse/config.example.json`. The current inverse constructor gene
 - [Functional inverse pilot results](research/inverse/RESULTS.md) — observation-derived alternatives and matched followup menus.
 
 - [Controlled inversion study](research/inverse-controlled/RESULTS.md) — same-family controls and factorial mechanism discrimination.
+
+## Report receipts (Notary adaptation)
+
+`tools/receipts.mjs` adapts the upstream Apache-2.0 Notary receipt contract to this repository's Node toolchain. Every result number in a report must have a receipt in `.notary/turn.json`: a file quote, a logged command output, a calculation over other receipts, a user statement, or an explicit `N/A`. Missing, stale, misattributed or dishonest receipts fail closed.
+
+```sh
+node tools/receipts.mjs run -- pytest -q
+node tools/receipts.mjs check --message report.md --dir .
+node --test tools/receipts.test.mjs
+```
+
+The suite covers file/cmd/calc/na receipts, stale files, quotes from the wrong command, missing receipts, dishonest rounding and the exact footer exemption. It is a language adaptation, not a replacement for the upstream Python tool; the upstream remains the reference implementation. Receipts are integrity checks, not independent attestation or proof that a reported event is true.
