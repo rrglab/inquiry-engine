@@ -14,7 +14,7 @@ cd inquiry-engine
 npm test
 ```
 
-These tests use synthetic fixtures; they do not evaluate a live model or establish real-world outcomes. **AI agent?** Read [AGENTS.md](AGENTS.md) for the offline entry point and handling rules.
+These tests use synthetic fixtures; they do not evaluate a live model or establish real-world outcomes. For proposed changes, rerun the offline suite against the exact candidate and its integration with the current default branch; a passing tagged release does not verify a later revision. **AI agent?** Read [AGENTS.md](AGENTS.md) for the offline entry point and handling rules.
 
 ## Optional live model run
 
