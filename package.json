@@ -2,7 +2,7 @@
   "name": "inquiry-engine",
   "version": "0.1.0",
   "type": "module",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "private": true,
   "engines": {
     "node": ">=22"

@@ -30,7 +30,7 @@ node cli.mjs input.json run-001
 
 The endpoint receives the question, context and intermediate outputs; use a trusted endpoint and do not supply sensitive data. One cycle uses 10–13 model calls. The program stops on malformed outputs or budget exhaustion; no fake fallback. `run.json` holds the trace and `handoff.json` carries the speculative ideas for a separate evaluator. Additional cycles and prior receipts (`priorRun` in the input) permit iterative investigation. Real experiments and observation collection remain external. Prediction registration and comparison with external measurements are available (see below). Empirical validation of the method itself remains open.
 
-MIT license. Contributions welcome.
+[RSAL 1.0](LICENSE), source-available. Contributions welcome.
 
 ## Numerical scenarios and calibration
 
@@ -132,3 +132,6 @@ See `research/inverse/config.example.json`. The current inverse constructor gene
 - [Functional inverse pilot results](research/inverse/RESULTS.md) — observation-derived alternatives and matched followup menus.
 
 - [Controlled inversion study](research/inverse-controlled/RESULTS.md) — same-family controls and factorial mechanism discrimination.
+
+## Licensing (prospective)
+[RSAL 1.0](LICENSE): up to two commercial human users free; from the third a commercial license is required. AI agents do not count. Prior MIT grants remain valid. [Paid subscriptions](https://github.com/rrglab/rrglab/blob/main/COMMERCIAL-SUBSCRIPTION-POLICY.txt).
